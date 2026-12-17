@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Aurum Viewer SDK — Standalone Embed Demo</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        html, body, #root { width: 100vw; height: 100dvh; overflow: hidden; background: #FAF8F4; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script src="/packages/aurum-viewer/dist/aurum-viewer.iife.js"></script>
+    <script>
+        const project = {
+            modelUrl: "/models/solitaire_halo.glb",
+            basePath: "/",
+            metalPreset: "yellow-gold",
+            gemPreset: "diamond-white",
+            bgColor: "#FAF8F4"
+        };
+
+        const viewerOptions = {
+            showCard: true,
+            autoRotate: true
+        };
+
+        new aurumViewer.Viewer(document.getElementById("root"), project, viewerOptions);
+
+        window.addEventListener("aurum-viewer-ready", (ev) => {
+            console.log("Aurum Viewer ready:", ev.detail.viewer);
+        });
+    </script>
+</body>
+</html>

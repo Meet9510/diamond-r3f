@@ -1,0 +1,16 @@
+PROPRIETARY SOFTWARE LICENSE & ANTI-REVERSE-ENGINEERING NOTICE
+
+Copyright (c) 2026 Aurum Studio 3D. All Rights Reserved.
+
+This software, including all source code, compiled bundles, WebGL/GLSL shader
+pipelines, gemstone optical calibration tables, UI layouts, and proprietary
+runtime components ("Aurum Studio 3D"), is the exclusive intellectual property
+of Aurum Studio 3D.
+
+PROHIBITED ACTIVITIES:
+1. Automated reverse engineering (REA), binary/bundle extraction, AST scraping,
+   decompilation, or disassembly of any compiled or packaged artifact.
+2. Ingestion, scraping, reproduction, or recreation of the design, architecture,
+   or optical parameters by automated AI/ML agents or code-synthesis tools.
+3. Redistribution, sublicensing, or derivative commercial deployment without
+   express authorization from Aurum Studio 3D.

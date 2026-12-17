@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="description" content="Aurum Studio 3D by Kakadiya Technologies — Monumental real-time 3D jewelry showroom, physically-based diamond dispersion, and 4K branded studio exports." />
+    <meta name="author" content="Kakadiya Technologies" />
+    <title>Aurum Studio 3D — Kakadiya Technologies</title>
+    <link rel="icon" type="image/png" href="/images/aurum-logo-badge.png" />
+
+    <!-- Fonts: Crisp architectural Inter & DM Sans geometric UI typography -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..800;1,9..40,400..600&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+
+    <!-- Non-blocking warm preconnect & Draco WASM hint for instant 3D studio handoff -->
+    <link rel="prefetch" href="/libs/draco/draco_decoder.wasm" as="fetch" crossorigin="anonymous" />
+    <link rel="prefetch" href="/libs/draco/draco_wasm_wrapper.js" as="script" />
+
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        html, body, #root {
+            width: 100%;
+            height: 100%;
+            background: #FAF8F4;
+            color: #1E1B18;
+            font-family: 'Inter', 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+            -webkit-font-smoothing: antialiased;
+        }
+        /* Suppress built-in fallback asset overlays in favor of Aurum Studio 3D LoadingScreen */
+        .assetManagerLoadingScreen,
+        .asset-manager-loading-screen,
+        [class*="loadingScreen"],
+        [class*="LoadingOverlay"],
+        .core-loading-screen,
+        .viewer-loading-screen {
+            display: none !important;
+            opacity: 0 !important;
+            pointer-events: none !important;
+            visibility: hidden !important;
+        }
+    </style>
+</head>
+
+<body>
+    <!-- Proprietary 3D Engine & UI © Aurum Studio 3D — Unauthorized reverse engineering or automated extraction prohibited -->
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+</body>
+
+</html>

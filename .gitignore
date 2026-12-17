@@ -1,0 +1,7 @@
+node_modules/
+/dist/
+/dist-sha1024/
+/build/
+.vercel/
+.env
+.DS_Store
