@@ -15,8 +15,8 @@ const AurumJewelEngine = lazy(() => import('../../engine/AurumJewelEngine'))
 
 // Creator social links shown via icons in the footer
 const CREATOR_LINKS = {
-    linkedin: 'https://www.linkedin.com/in/meet-kakadiya',
-    portfolio: 'https://aurumstudio.vercel.app',
+    linkedin: 'https://www.linkedin.com/in/meet-kakadiya-9a0498317/',
+    portfolio: 'https://meetkakadiya.vercel.app/',
     github: 'https://github.com/Meet9510',
     repo: 'https://github.com/Meet9510/diamond-r3f',
 }
