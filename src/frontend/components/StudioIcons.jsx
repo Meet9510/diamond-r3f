@@ -195,6 +195,19 @@ export const StudioIcon = {
             <line x1="5" y1="12" x2="19" y2="12" />
         </svg>
     ),
+    Eyedropper: () => (
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M2 22l1-5 9.9-9.9 4 4L7 21z" />
+            <path d="M14.5 5.5l4-4a2.12 2.12 0 013 3l-4 4" />
+            <path d="M11 5l8 8" />
+        </svg>
+    ),
+    Link: () => (
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71" />
+            <path d="M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71" />
+        </svg>
+    ),
     Download: () => (
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
             <path d="M12 4v11M8 11l4 4 4-4" />

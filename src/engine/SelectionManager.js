@@ -1,10 +1,11 @@
 /**
- * SelectionManager.js — Mesh Classification, BVH Raycasting & Jewelry-Aware Picking (Aurum Studio 3D)
+ * SelectionManager.js — Pure Three.js Mesh Classification, BVH Raycasting & Jewelry-Aware Picking
  *
- * Uses exported `PickingPlugin` + `ObjectPicker` + `OutlinePlugin` with:
- * - Lazy iterative AABB BVH acceleration for high-poly meshes (100k-600k+ tris -> <0.5ms raycast)
- * - Touch/pointer coordinate & click timing fixes on `ObjectPicker`
- * - Non-ground exclusion + prong-glaze micro-tolerance + ±4px click halo for tiny pavé/marquise gems
+ * Uses pure Three.js Raycaster + iterative AABB BVH acceleration + `PostPipeline.outlinePass` with:
+ * - Lazy iterative AABB BVH acceleration for high-poly meshes (4k-600k+ tris -> <0.5ms raycast)
+ * - Touch/pointer tap resolution with movement tolerance
+ * - Non-ground exclusion + prong-graze micro-tolerance + ±4px click halo for tiny pavé/marquise gems
+ * - Alt+Click cycle-through behind stacked parts
  */
 import {
     BackSide,
@@ -12,13 +13,12 @@ import {
     Color,
     DoubleSide,
     Matrix4,
-    ObjectPicker,
     Ray,
     Raycaster,
     Triangle,
     Vector2,
     Vector3,
-} from '@aurum/render-core'
+} from 'three'
 
 const _invMat = new Matrix4()
 const _localRay = new Ray()
@@ -28,13 +28,14 @@ const _vA = new Vector3()
 const _vB = new Vector3()
 const _vC = new Vector3()
 const _faceNormal = new Vector3()
-const _probeMouse = new Vector2()
 
 const BVH_MIN_TRIS = 4000
 const BVH_MAX_LEAF_TRIS = 16
 const PRONG_GRAZE_WORLD_DIST = 0.085
 const TINY_GEM_PROBE_PX = 5.5
 const PRONG_BEZEL_HALO_PX = 4.0
+const CLICK_MAX_TIME_MS = 480
+const CLICK_MAX_DIST_PX = 12
 
 function isGroundObject(obj) {
     let cur = obj
@@ -46,11 +47,10 @@ function isGroundObject(obj) {
 }
 
 /**
- * Exclude ground planes from raycasting so 72x72 showcase floors never slow down or block picking.
+ * Exclude ground planes from raycasting so showcase floors never slow down or block picking.
  */
 export function disableGroundRaycast(viewer) {
-    const ground = viewer?.getPluginByType?.('Ground')
-    const gm = ground?.mesh?.modelObject || ground?.mesh
+    const gm = viewer?.ground?.mesh
     if (gm) {
         gm.userData.isGroundMesh = true
         gm.userData.userSelectable = false
@@ -66,9 +66,6 @@ export function disableGroundRaycast(viewer) {
     })
 }
 
-/**
- * Build a compact flat iterative AABB BVH for any BufferGeometry >= BVH_MIN_TRIS triangles.
- */
 function ensureGeometryBVH(geometry) {
     if (!geometry?.isBufferGeometry) return null
     if (geometry.__aurumBVH) return geometry.__aurumBVH
@@ -107,11 +104,10 @@ function ensureGeometryBVH(geometry) {
         triCenters[c + 2] = (z0 + z1 + z2) * (1 / 3)
     }
 
-    // Iterative top-down median split over centroid extent
     const maxNodes = Math.max(8, triCount * 2)
     const nodeBounds = new Float32Array(maxNodes * 6)
-    const nodeLeft = new Int32Array(maxNodes) // internal: left child idx, leaf: start offset in triOrder
-    const nodeRight = new Int32Array(maxNodes) // internal: right child idx (>0), leaf: -triCount (<0)
+    const nodeLeft = new Int32Array(maxNodes)
+    const nodeRight = new Int32Array(maxNodes)
     let nodeCount = 1
 
     const stack = [{ nodeIdx: 0, start: 0, count: triCount }]
@@ -347,19 +343,16 @@ export class SelectionManager {
         this.raycaster = new Raycaster()
         this.pointer = new Vector2()
         this.selectedMesh = null
-        this._pickingPlugin = null
-        this._outlinePlugin = null
-        this._meshCategories = new Map() // mesh.uuid -> 'gem' | 'metal'
+        this._viewer = null
+        this._meshCategories = new Map()
         this._onSelectionChange = null
-        this._suppressPickEvent = false
-        this._lastAltKey = false
-        this._isResolvingClick = false
         this._bvhIdleHandle = null
+        this._pickingOpts = { enabled: true, autoFocus: false, multiSelectEnabled: true }
+        this._downState = null
+        this._onPointerDown = null
+        this._onPointerUp = null
     }
 
-    /**
-     * Heuristic mesh classification: `DiamondMaterial` or diamond-named meshes -> `'gem'`.
-     */
     classifyMesh(mesh) {
         if (!mesh || !mesh.isMesh) return 'metal'
         if (this._meshCategories.has(mesh.uuid)) {
@@ -369,18 +362,61 @@ export class SelectionManager {
         const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material
         if (mat?.isDiamondMaterial || mat?.typeSlug === 'dmat') return 'gem'
 
+        const gemKeywords = [
+            'gem', 'gemstone', 'jewel', 'diamond', 'brilliant', 'stone', 'stones',
+            'pave', 'melee', 'solitaire', 'halo', 'center_stone', 'side_stone', 'main_stone',
+            'round', 'oval', 'emerald', 'pear', 'marquise', 'baguette', 'cushion', 'cuchion', 'cushon',
+            'radiant', 'asscher', 'heart', 'princess', 'trilliant', 'trillion', 'cabochon', 'cabachon',
+            'crystal', 'facet', 'faceted', 'ruby', 'sapphire', 'saphire', 'amethyst', 'amethist',
+            'citrine', 'topaz', 'topas', 'garnet', 'morganite', 'morganit', 'zircon',
+            'tanzanit', 'tanzanite', 'aquamarin', 'aquamarine', 'tourmalin', 'tourmaline',
+            'peridot', 'tsavorit', 'tsavorite', 'quartz', 'alexandrit', 'alexandrite',
+            'moissanite', 'cubic', 'opal', 'pearl', 'turquoise', 'onyx', 'beryl', 'spinel', 'kunzite',
+            'center', 'centre', 'accent',
+        ]
+        // Structural metal/part terms & compound metal colors (avoid bare 'white'/'rose'/'yellow'/'ring' matching gem names)
+        const metalKeywords = [
+            'metal', 'gold', 'whitegold', 'white_gold', 'white gold',
+            'rosegold', 'rose_gold', 'rose gold', 'yellowgold', 'yellow_gold', 'yellow gold',
+            'silver', 'platinum', 'rhodium', 'palladium', 'titanium', 'brass', 'bronze',
+            'shank', 'band', 'prong', 'prongs', 'claw', 'claws', 'bezel', 'setting',
+            'gallery', 'bridge', 'basket', 'cathedral', 'collar', 'collet', 'mount', 'mounting',
+            'undergallery', 'ring_shank', 'ring_band', 'ring_body',
+        ]
+        const gemTokenRegex = /(?:^|[^a-z0-9])(cz|diam|g\d+|gem\d+)(?:[^a-z0-9]|$)/i
+
+        const checkLabel = (label) => {
+            if (!label) return null
+            for (const kw of metalKeywords) {
+                if (label.includes(kw)) return 'metal'
+            }
+            if (gemTokenRegex.test(label)) return 'gem'
+            for (const kw of gemKeywords) {
+                if (label.includes(kw)) return 'gem'
+            }
+            return null
+        }
+
         const name = (mesh.name || '').toLowerCase()
         const matName = (mat?.name || '').toLowerCase()
-        const gemKeywords = ['gem', 'diamond', 'stone', 'brilliant', 'round', 'oval', 'emerald', 'pear', 'marquise', 'baguette', 'cushion', 'radiant', 'asscher', 'heart', 'princess', 'trilliant', 'ruby', 'sapphire', 'amethyst', 'citrine', 'topaz', 'garnet', 'morganite', 'pave', 'melee', 'solitaire', 'center_stone', 'side_stone', 'halo']
-        const metalKeywords = ['gold', 'silver', 'platinum', 'metal', 'band', 'shank', 'prong', 'bezel', 'setting', 'gallery', 'bridge', 'basket', 'cathedral', 'collar', 'head', 'ring', 'rose', 'yellow', 'white', 'rhodium', 'palladium', 'titanium']
+        const ownCombined = `${name} ${matName}`.trim()
+        const ownMatch = checkLabel(ownCombined)
+        if (ownMatch) return ownMatch
 
-        const combined = `${name} ${matName}`
-        for (const kw of gemKeywords) {
-            if (combined.includes(kw)) return 'gem'
+        // Check immediate ancestor group names in CAD hierarchies (e.g. "Gemstones/Mesh_1" or "Cushion/Object_0")
+        let cur = mesh.parent
+        let depth = 0
+        while (cur && depth < 3 && cur.name && cur.name !== 'AurumModelRoot') {
+            const pMatch = checkLabel(cur.name.toLowerCase())
+            if (pMatch) return pMatch
+            cur = cur.parent
+            depth += 1
         }
-        for (const kw of metalKeywords) {
-            if (combined.includes(kw)) return 'metal'
-        }
+
+        // Physical / optical PBR heuristics for un-named CAD exports
+        if (mat?.transmission > 0.1) return 'gem'
+        if (mat?.transparent && (mat?.opacity ?? 1) < 0.99 && (mat?.metalness ?? 0) < 0.5) return 'gem'
+        if (typeof mat?.metalness === 'number' && mat.metalness <= 0.25 && !mat?.map) return 'gem'
         if (mat?.metalness > 0.4) return 'metal'
         return 'metal'
     }
@@ -394,36 +430,20 @@ export class SelectionManager {
         return this._meshCategories.get(mesh.uuid) || this.classifyMesh(mesh)
     }
 
-    /**
-     * Keep `PickingPlugin` & `DepthOfFieldPlugin` synchronized so switching models/stages never drops picking.
-     */
     syncOptions(viewer, pickingOpts = {}) {
-        const pick = this._pickingPlugin || viewer?.getPluginByType?.('Picking') || null
-        if (pick) {
-            this._pickingPlugin = pick
-            const wantEnabled = pickingOpts.enabled !== false
-            if (pick.enabled !== wantEnabled) pick.enabled = wantEnabled
-            if (pickingOpts.autoFocus !== undefined) pick.autoFocus = Boolean(pickingOpts.autoFocus)
-            if (pickingOpts.multiSelectEnabled !== undefined) {
-                pick.multiSelectEnabled = Boolean(pickingOpts.multiSelectEnabled)
-            }
-        }
-        const dof = viewer?.getPluginByType?.('DepthOfField')
-        if (dof && 'enableEdit' in dof && dof.enableEdit) {
-            // Prevent DoF click-to-focus from clearing PickingPlugin selection
-            dof.enableEdit = false
+        if (pickingOpts.enabled !== undefined) this._pickingOpts.enabled = Boolean(pickingOpts.enabled)
+        if (pickingOpts.autoFocus !== undefined) this._pickingOpts.autoFocus = Boolean(pickingOpts.autoFocus)
+        if (pickingOpts.multiSelectEnabled !== undefined) {
+            this._pickingOpts.multiSelectEnabled = Boolean(pickingOpts.multiSelectEnabled)
         }
         disableGroundRaycast(viewer)
     }
 
-    /**
-     * Mark loaded model meshes pickable, silence ground raycasts, and lazily build BVHs for heavy meshes.
-     */
     prepareSceneForPicking(viewer, pickingOpts = {}) {
         if (!viewer?.scene) return
         this.syncOptions(viewer, pickingOpts)
 
-        const root = viewer.scene.modelRoot?.modelObject || viewer.scene.modelRoot
+        const root = viewer.scene.modelRoot
         const heavyMeshes = []
         root?.traverse?.((obj) => {
             if (obj.userData?.isGroundMesh || obj.name === 'Ground Plane') {
@@ -434,12 +454,9 @@ export class SelectionManager {
             }
             if (obj.userData) {
                 if (obj.userData.userSelectable === false) obj.userData.userSelectable = true
-                if (obj.userData.bboxVisible === false) obj.userData.bboxVisible = true
             }
             if (obj.isMesh) {
-                if (!obj.assetType && !obj.userData?.iModel?.assetType) {
-                    obj.userData.allowPicking = true
-                }
+                obj.userData.allowPicking = true
                 attachBVHRaycast(obj)
                 const pos = obj.geometry?.attributes?.position
                 const tris = obj.geometry?.index
@@ -465,225 +482,86 @@ export class SelectionManager {
         }
     }
 
-    /**
-     * Patch `ObjectPicker` so pointer taps (desktop & mobile), prong grazing, and BVH raycasts work across all models & stages.
-     */
-    _installRobustObjectPicker(viewer, pickPlugin) {
-        const picker = pickPlugin?.picker
-        if (!picker || picker.__aurumPatched) return
-        picker.__aurumPatched = true
-
-        ObjectPicker.PointerClickMaxTime = 480
-        ObjectPicker.PointerClickMaxDistance = 0.08
-
-        const self = this
-        const origDown = picker.onPointerDown?.bind(picker)
-        if (origDown) {
-            picker.onPointerDown = function (e) {
-                if (e && e.isPrimary !== false) {
-                    self._lastAltKey = Boolean(e.altKey)
-                    picker.updateMouseFromEvent?.(e)
-                }
-                return origDown(e)
-            }
+    _isSelectableMesh(o) {
+        if (!o || !o.isMesh || !o.visible || !o.material) return false
+        if (o.material.type === 'ShadowMaterial' || o.userData?.isWidget) return false
+        let cur = o
+        while (cur) {
+            if (!cur.visible) return false
+            if (isGroundObject(cur)) return false
+            if (cur.userData?.userSelectable === false) return false
+            cur = cur.parent
         }
-
-        const origUp = picker.onPointerUp?.bind(picker)
-        if (origUp) {
-            picker.onPointerUp = function (e) {
-                if (e && e.isPrimary !== false) {
-                    self._lastAltKey = Boolean(e.altKey)
-                    picker.updateMouseFromEvent?.(e)
-                }
-                return origUp(e)
-            }
-        }
-
-        const origClick = picker.onPointerClick?.bind(picker)
-        if (origClick) {
-            picker.onPointerClick = function (e) {
-                if (viewer.__aurumGizmoDragging) return
-                if (performance.now() - (viewer.__aurumGizmoDragEndTime || 0) < 120) return
-                self._isResolvingClick = true
-                try {
-                    return origClick(e)
-                } finally {
-                    self._isResolvingClick = false
-                }
-            }
-        }
-
-        const origCondition = picker.selectionCondition
-        picker.selectionCondition = (o) => {
-            if (!o || isGroundObject(o)) return false
-            if (origCondition && origCondition(o)) return true
-            if (!o.visible || !o.material || o.material.type === 'ShadowMaterial') return false
-            let cur = o
-            while (cur) {
-                if (!cur.visible) return false
-                if (isGroundObject(cur)) return false
-                if (cur.userData?.userSelectable === false) return false
-                cur = cur.parent
-            }
-            return Boolean(o.isMesh && !o.userData?.isWidget)
-        }
-
-        const resolveFilteredHits = (ndcX, ndcY, camObj, modelRoot) => {
-            picker.raycaster.setFromCamera({ x: ndcX, y: ndcY }, camObj)
-            const rawHits = picker.raycaster.intersectObjects([modelRoot], true)
-            const seen = new Set()
-            const filtered = []
-            for (const hit of rawHits) {
-                const obj = hit.object
-                if (!obj || !obj.isMesh || seen.has(obj.id)) continue
-                seen.add(obj.id)
-                let cur = obj
-                while (cur && !(cur.visible && picker.selectionCondition(cur))) {
-                    cur = cur.parent
-                }
-                if (cur) filtered.push(hit)
-            }
-            return filtered
-        }
-
-        const pickPreferredHit = (hits, preferGemGraze = true) => {
-            if (!hits || hits.length === 0) return null
-            if (self._lastAltKey && picker.selectedObject) {
-                const curIdx = hits.findIndex((h) => h.object.id === picker.selectedObject.id)
-                if (curIdx >= 0 && curIdx + 1 < hits.length) {
-                    return hits[curIdx + 1]
-                }
-            }
-            const top = hits[0]
-            if (preferGemGraze && self.getMeshCategory(top.object) !== 'gem') {
-                const gemNear = hits.find(
-                    (h) => self.getMeshCategory(h.object) === 'gem' && (h.distance - top.distance) <= PRONG_GRAZE_WORLD_DIST
-                )
-                if (gemNear) return gemNear
-            }
-            return top
-        }
-
-        picker.checkIntersection = function () {
-            const camObj = picker._camera?.cameraObject
-            const modelRoot = picker._scene?.modelRoot?.modelObject || picker._scene?.modelRoot
-            if (!camObj || !modelRoot) return null
-
-            camObj.updateMatrixWorld?.()
-            disableGroundRaycast(viewer)
-
-            let filtered = resolveFilteredHits(picker.mouse.x, picker.mouse.y, camObj, modelRoot)
-            let chosen = pickPreferredHit(filtered, true)
-
-            // Micro halo probe on clicks that miss tiny pavé edges or graze thin metal bezel/gallery lips within PRONG_BEZEL_HALO_PX of an exposed gem
-            if (self._isResolvingClick && picker.domElement && !self._lastAltKey) {
-                const chosenIsGem = chosen && self.getMeshCategory(chosen.object) === 'gem'
-                if (!chosen || !chosenIsGem) {
-                    const rect = picker.domElement.getBoundingClientRect()
-                    if (rect.width > 1 && rect.height > 1) {
-                        const radiusPx = chosen ? PRONG_BEZEL_HALO_PX : TINY_GEM_PROBE_PX
-                        const dx = (radiusPx * 2) / rect.width
-                        const dy = (radiusPx * 2) / rect.height
-                        const offsets = [
-                            [dx, 0], [-dx, 0], [0, dy], [0, -dy],
-                            [dx * 0.72, dy * 0.72], [-dx * 0.72, dy * 0.72], [dx * 0.72, -dy * 0.72], [-dx * 0.72, -dy * 0.72],
-                        ]
-                        let bestGem = null
-                        let bestMetal = null
-                        for (const [ox, oy] of offsets) {
-                            const px = picker.mouse.x + ox
-                            const py = picker.mouse.y + oy
-                            if (px < -1 || px > 1 || py < -1 || py > 1) continue
-                            const probeHits = resolveFilteredHits(px, py, camObj, modelRoot)
-                            if (probeHits.length === 0) continue
-                            const topProbe = probeHits[0]
-                            if (chosen) {
-                                // Only rescue metal rim/prong click if probe hits an unobstructed exposed gem at matching depth
-                                if (
-                                    self.getMeshCategory(topProbe.object) === 'gem' &&
-                                    Math.abs(topProbe.distance - chosen.distance) <= 0.14 &&
-                                    (!bestGem || topProbe.distance < bestGem.distance)
-                                ) {
-                                    bestGem = topProbe
-                                    filtered = probeHits
-                                }
-                            } else {
-                                const gemHit = probeHits.find((h) => self.getMeshCategory(h.object) === 'gem')
-                                if (gemHit && (!bestGem || gemHit.distance < bestGem.distance)) {
-                                    bestGem = gemHit
-                                    filtered = probeHits
-                                } else if (!bestMetal || topProbe.distance < bestMetal.distance) {
-                                    bestMetal = topProbe
-                                    if (!bestGem) filtered = probeHits
-                                }
-                            }
-                        }
-                        if (bestGem) {
-                            chosen = bestGem
-                        } else if (!chosen && bestMetal) {
-                            chosen = bestMetal
-                        }
-                    }
-                }
-            }
-
-            if (!chosen) return null
-            picker._firstHit = chosen.object
-            return {
-                selectedObject: chosen.object,
-                intersect: chosen,
-                intersects: filtered,
-                mouse: picker.mouse.toArray(),
-            }
-        }
+        return true
     }
 
-    /**
-     * Configure `OutlinePlugin` & `PickingPlugin` defaults.
-     */
+    _resolveFilteredHits(ndcX, ndcY, camObj, modelRoot) {
+        this.raycaster.setFromCamera({ x: ndcX, y: ndcY }, camObj)
+        const rawHits = this.raycaster.intersectObjects([modelRoot], true)
+        const seen = new Set()
+        const filtered = []
+        for (const hit of rawHits) {
+            const obj = hit.object
+            if (!obj || seen.has(obj.id) || !this._isSelectableMesh(obj)) continue
+            seen.add(obj.id)
+            filtered.push(hit)
+        }
+        return filtered
+    }
+
+    _pickPreferredHit(hits, altKey) {
+        if (!hits || hits.length === 0) return null
+        if (altKey && this.selectedMesh) {
+            const curIdx = hits.findIndex((h) => h.object.id === this.selectedMesh.id)
+            if (curIdx >= 0 && curIdx + 1 < hits.length) {
+                return hits[curIdx + 1]
+            }
+        }
+        const top = hits[0]
+        if (this.getMeshCategory(top.object) !== 'gem') {
+            const gemNear = hits.find(
+                (h) => this.getMeshCategory(h.object) === 'gem' && (h.distance - top.distance) <= PRONG_GRAZE_WORLD_DIST
+            )
+            if (gemNear) return gemNear
+        }
+        return top
+    }
+
     attachPlugins(viewer, onSelectionChange, initialPickingOpts = {}) {
+        this._viewer = viewer
         this._onSelectionChange = onSelectionChange
-        if (!viewer) return
+        this.syncOptions(viewer, initialPickingOpts)
+        if (!viewer?.canvas) return
 
-        this._pickingPlugin = viewer.getPluginByType?.('Picking') || null
-        this._outlinePlugin = viewer.getPluginByType?.('Outline') || null
-
-        if (this._outlinePlugin?.config) {
-            const cfg = this._outlinePlugin.config
-            cfg.enabled = true
-            // Crisp edge outline without opaque face tint overwrite (`transparency = 0.84`)
-            cfg.enableHighlight = false
-            cfg.enableDynamicSelection = true
-            cfg.outlineIntensity = 1.6
-            cfg.transparency = 0.84
-            cfg.highlightTransparency = 0.84
-            cfg.highlightMaterialSameNames = false
-            cfg._outlineThickness = 1.8
-            cfg.outlineColor?.set?.('#b48a3e')
-            cfg.setDirty?.()
-        }
-
-        if (this._pickingPlugin) {
-            this._pickingPlugin.enabled = initialPickingOpts.enabled !== false
-            this._pickingPlugin.multiSelectEnabled = initialPickingOpts.multiSelectEnabled !== false
-            this._pickingPlugin.autoFocus = Boolean(initialPickingOpts.autoFocus)
-            this._installRobustObjectPicker(viewer, this._pickingPlugin)
-            this._pickingHandler = () => {
-                if (this._suppressPickEvent) return
-                const picked = this._pickingPlugin.getSelectedObject?.() || null
-                const mesh = picked?.isMesh ? picked : null
-                if (mesh !== this.selectedMesh) {
-                    this.selectedMesh = mesh
-                    this._onSelectionChange?.(mesh)
-                }
+        const canvas = viewer.canvas
+        this._onPointerDown = (e) => {
+            if (e.isPrimary === false || e.button > 0) return
+            this._downState = {
+                x: e.clientX,
+                y: e.clientY,
+                time: performance.now(),
             }
-            this._pickingPlugin.addEventListener?.('selectedObjectChanged', this._pickingHandler)
         }
+        this._onPointerUp = (e) => {
+            const down = this._downState
+            this._downState = null
+            if (!down || e.isPrimary === false || !this._pickingOpts.enabled) return
+            if (viewer.__aurumGizmoDragging) return
+            if (performance.now() - (viewer.__aurumGizmoDragEndTime || 0) < 120) return
+            const dt = performance.now() - down.time
+            const dist = Math.hypot(e.clientX - down.x, e.clientY - down.y)
+            if (dt > CLICK_MAX_TIME_MS || dist > CLICK_MAX_DIST_PX) return
+
+            const hitMesh = this.handleCanvasClick(e, viewer.camera, viewer.scene, canvas)
+            if (hitMesh && this._pickingOpts.autoFocus) {
+                viewer.__focusMeshById?.(hitMesh.uuid, 450)
+            }
+        }
+
+        canvas.addEventListener('pointerdown', this._onPointerDown, { passive: true })
+        canvas.addEventListener('pointerup', this._onPointerUp)
     }
 
-    /**
-     * Discover and index selectable meshes under `scene.modelRoot`, excluding ground planes.
-     */
     discoverSceneMeshes(scene) {
         const gems = []
         const metals = []
@@ -708,7 +586,6 @@ export class SelectionManager {
                 isDiamondMaterial: Boolean(mat?.isDiamondMaterial),
                 mesh: obj,
             }
-
             if (cat === 'gem') gems.push(entry)
             else metals.push(entry)
         })
@@ -716,71 +593,81 @@ export class SelectionManager {
         return { gems, metals }
     }
 
-    /**
-     * Fallback manual raycast click if canvas click didn't route through `PickingPlugin`.
-     */
     handleCanvasClick(event, camera, scene, canvas) {
         if (!canvas || !camera || !scene) return null
-
+        const modelRoot = scene.modelRoot || scene
         const rect = canvas.getBoundingClientRect()
-        this.pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1
-        this.pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
+        if (rect.width <= 1 || rect.height <= 1) return null
 
-        this.raycaster.setFromCamera(this.pointer, camera)
+        const ndcX = ((event.clientX - rect.left) / rect.width) * 2 - 1
+        const ndcY = -((event.clientY - rect.top) / rect.height) * 2 + 1
+        this.pointer.set(ndcX, ndcY)
+        camera.updateMatrixWorld?.()
 
-        const targets = []
-        const root = scene.modelRoot || scene
-        root.traverse((obj) => {
-            if (obj.isMesh && obj.visible && !isGroundObject(obj)) {
-                targets.push(obj)
+        const altKey = Boolean(event.altKey)
+        const hits = this._resolveFilteredHits(ndcX, ndcY, camera, modelRoot)
+        let chosen = this._pickPreferredHit(hits, altKey)
+
+        // ±4px halo rescue for tiny pavé diamonds / thin metal bezel lips
+        if (!altKey && (!chosen || this.getMeshCategory(chosen.object) !== 'gem')) {
+            const radiusPx = chosen ? PRONG_BEZEL_HALO_PX : TINY_GEM_PROBE_PX
+            const dx = (radiusPx * 2) / rect.width
+            const dy = (radiusPx * 2) / rect.height
+            const offsets = [
+                [dx, 0], [-dx, 0], [0, dy], [0, -dy],
+                [dx * 0.72, dy * 0.72], [-dx * 0.72, dy * 0.72], [dx * 0.72, -dy * 0.72], [-dx * 0.72, -dy * 0.72],
+            ]
+            let bestGem = null
+            let bestMetal = null
+            for (const [ox, oy] of offsets) {
+                const px = ndcX + ox
+                const py = ndcY + oy
+                if (px < -1 || px > 1 || py < -1 || py > 1) continue
+                const probeHits = this._resolveFilteredHits(px, py, camera, modelRoot)
+                if (probeHits.length === 0) continue
+                const topProbe = probeHits[0]
+                if (chosen) {
+                    if (
+                        this.getMeshCategory(topProbe.object) === 'gem' &&
+                        Math.abs(topProbe.distance - chosen.distance) <= 0.14 &&
+                        (!bestGem || topProbe.distance < bestGem.distance)
+                    ) {
+                        bestGem = topProbe
+                    }
+                } else {
+                    const gemHit = probeHits.find((h) => this.getMeshCategory(h.object) === 'gem')
+                    if (gemHit && (!bestGem || gemHit.distance < bestGem.distance)) {
+                        bestGem = gemHit
+                    } else if (!bestMetal || topProbe.distance < bestMetal.distance) {
+                        bestMetal = topProbe
+                    }
+                }
             }
-        })
+            if (bestGem) chosen = bestGem
+            else if (!chosen && bestMetal) chosen = bestMetal
+        }
 
-        const hits = this.raycaster.intersectObjects(targets, false)
-        const hitMesh = hits.length > 0 ? hits[0].object : null
-        this.selectMesh(hitMesh)
+        const hitMesh = chosen ? chosen.object : null
+        this.selectMesh(hitMesh, true)
         return hitMesh
     }
 
     selectMesh(mesh, notify = true) {
-        if (this.selectedMesh === mesh) return
-        this.selectedMesh = mesh || null
-
-        if (this._pickingPlugin) {
-            const prevSuppress = this._suppressPickEvent
-            this._suppressPickEvent = !notify
-            try {
-                if (typeof this._pickingPlugin.setSelectedObject === 'function') {
-                    this._pickingPlugin.setSelectedObject(this.selectedMesh, false)
-                } else {
-                    this._pickingPlugin.picker?.setSelected?.(this.selectedMesh, false)
-                }
-            } finally {
-                this._suppressPickEvent = prevSuppress
-            }
-        }
+        const next = mesh?.isMesh ? mesh : null
+        if (this.selectedMesh === next) return
+        this.selectedMesh = next
+        this._viewer?.post?.setSelectedObjects?.(next ? [next] : [])
+        this._viewer?.setDirty?.()
         if (notify) {
             this._onSelectionChange?.(this.selectedMesh)
         }
     }
 
-    /**
-     * Select and outline multiple meshes simultaneously (e.g. "Select all 16 like this").
-     */
     selectMeshes(meshes = [], notify = false) {
         const list = (Array.isArray(meshes) ? meshes : []).filter((m) => m?.isMesh)
         this.selectedMesh = list[0] || null
-        const prevSuppress = this._suppressPickEvent
-        this._suppressPickEvent = !notify
-        try {
-            if (this._pickingPlugin?.picker?.setSelected) {
-                this._pickingPlugin.picker.setSelected(list.length > 0 ? list : null, false)
-            } else if (this._pickingPlugin?.setSelectedObject) {
-                this._pickingPlugin.setSelectedObject(this.selectedMesh, false)
-            }
-        } finally {
-            this._suppressPickEvent = prevSuppress
-        }
+        this._viewer?.post?.setSelectedObjects?.(list)
+        this._viewer?.setDirty?.()
         if (notify) {
             this._onSelectionChange?.(this.selectedMesh)
         }
@@ -788,7 +675,8 @@ export class SelectionManager {
 
     clearSelection(notify = false) {
         this.selectMesh(null, notify)
-        this._pickingPlugin?.clearSelection?.()
+        this._viewer?.post?.setSelectedObjects?.([])
+        this._viewer?.setDirty?.()
     }
 
     getColorHex(hexOrColor) {
@@ -800,11 +688,12 @@ export class SelectionManager {
             clearTimeout(this._bvhIdleHandle)
             this._bvhIdleHandle = null
         }
-        if (this._pickingPlugin && this._pickingHandler) {
-            this._pickingPlugin.removeEventListener?.('selectedObjectChanged', this._pickingHandler)
-        }
-        this._pickingPlugin = null
-        this._outlinePlugin = null
+        const canvas = this._viewer?.canvas
+        if (canvas && this._onPointerDown) canvas.removeEventListener('pointerdown', this._onPointerDown)
+        if (canvas && this._onPointerUp) canvas.removeEventListener('pointerup', this._onPointerUp)
+        this._onPointerDown = null
+        this._onPointerUp = null
+        this._viewer = null
         this._onSelectionChange = null
         this.selectedMesh = null
         this._meshCategories.clear()

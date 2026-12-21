@@ -32,17 +32,19 @@ function buildGemOptical(gem, base = {}) {
     return {
         ...base,
         ior: gem.ior ?? 2.4,
-        dispersion: Math.min(0.1, gem.dispersion ?? 0.012),
-        bounces: gem.bounces ?? 5,
+        dispersion: Math.min(0.1, gem.dispersion ?? 0.004),
+        bounces: gem.bounces ?? 6,
         transmission: gem.transmission ?? 0.0,
         absorption: gem.absorption ?? 1.0,
-        reflectivity: gem.reflectivity ?? gem.crownStrength ?? 0.5,
-        gammaFactor: gem.gamma ?? 1.0,
+        reflectivity: gem.reflectivity ?? gem.crownStrength ?? 0.46,
+        gammaFactor: gem.gammaFactor ?? gem.gamma ?? 1.0,
+        squashFactor: gem.squashFactor ?? base.squashFactor ?? 0.98,
+        geometryFactor: gem.geometryFactor ?? base.geometryFactor ?? 0.5,
         boostR: gem.boostR,
         boostG: gem.boostG,
         boostB: gem.boostB,
         sparkleBoost: gem.sparkleBoost ?? 1.0,
-        envMapIntensity: gem.envMapIntensity ?? 1.0,
+        envMapIntensity: gem.envMapIntensity ?? 1.3,
         inclusionsEnabled: Boolean(gem.inclusionsEnabled),
         inclusionBlur: gem.inclusionBlur ?? base.inclusionBlur ?? 0.12,
         inclusionRoughness: gem.inclusionRoughness ?? base.inclusionRoughness ?? 0.08,
@@ -50,6 +52,7 @@ function buildGemOptical(gem, base = {}) {
         inclusionBumpScale: gem.inclusionBumpScale ?? base.inclusionBumpScale ?? 0.01,
         inclusionScale: gem.inclusionScale ?? base.inclusionScale ?? 1.96,
         inclusionNormalScale: gem.inclusionNormalScale ?? base.inclusionNormalScale ?? 0.5,
+        variableBlur: gem.variableBlur ?? base.variableBlur ?? 0.18,
     }
 }
 
@@ -266,11 +269,12 @@ export default function App() {
             toneMapping: 'aces',
             exposure: initialScene?.exposure ?? 1.0,
             saturation: 1.0,
-            contrast: 1.0,
+            contrast: 1.1,
             tonemapBackground: false,
             ssao: initProf.ssaoAllowed,
             ssaoIntensity: 0.25,
             ssaoRadius: 1.0,
+            ssaoBias: 0.001,
             ssaoCavity: false,
             ssr: initProf.ssrAllowed,
             ssrIntensity: 1.0,
@@ -1234,9 +1238,11 @@ export default function App() {
                                     if (meshInfo.category === 'gem') {
                                         setSelectedGemId(meshInfo.uuid)
                                         setSelectedMetalId(null)
+                                        if (!tryonState?.active) setLeftTab('gems')
                                     } else {
                                         setSelectedMetalId(meshInfo.uuid)
                                         setSelectedGemId(null)
+                                        if (!tryonState?.active) setLeftTab('metals')
                                     }
                                 } else {
                                     setSelectedGemId(null)

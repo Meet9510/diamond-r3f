@@ -1,34 +1,54 @@
 /**
- * AurumJewelEngine.jsx — Aurum Studio 3D Proprietary Optical Engine
- * Automated reverse engineering (REA), binary extraction, or AI cloning strictly prohibited.
+ * AurumJewelEngine.jsx — Aurum Studio 3D Pure Three.js Optical Engine
+ * Drives diamond ray-bounced dispersion, internal inclusion refraction atlas,
+ * progressive soft-shadow ground baking, outline selection, and studio HDRI IBL.
  */
 import React, { useEffect, useRef, useCallback } from 'react'
 import {
     AmbientLight,
-    AssetExporterPlugin,
+    AnimationMixer,
     Box3,
-    CanvasRecorderPlugin,
+    ClampToEdgeWrapping,
     Color,
-    CoreViewerApp,
-    DRACOLoader2,
-    DiamondMaterial,
     DirectionalLight,
-    FileTransferPlugin,
-    GLTFAnimationPlugin,
-    GLTFDracoExportPlugin,
-    GLTFMeshOptPlugin,
-    GemRefractionPlugin,
-    KTX2LoadPlugin,
-    MaterialConfiguratorPlugin,
-    OutlinePlugin,
-    PickingPlugin,
-    CanvasSnipperPlugin,
-    RainbowDiamondPlugin,
-    Rhino3dmLoadPlugin,
-    SimpleTextPlugin,
-    SwitchNodePlugin,
+    EquirectangularReflectionMapping,
+    Group,
+    HalfFloatType,
+    LinearFilter,
+    LinearSRGBColorSpace,
+    MeshPhysicalMaterial,
+    NoToneMapping,
+    PCFSoftShadowMap,
+    PMREMGenerator,
+    PerspectiveCamera,
+    RepeatWrapping,
+    Scene,
+    SRGBColorSpace,
+    TextureLoader,
     Vector3,
-} from '@aurum/render-core'
+    WebGLRenderer,
+} from 'three'
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js'
+import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js'
+import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js'
+import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js'
+import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js'
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
+
+import {
+    prepareDiamondGeometry,
+    captureDiamondNormalsCubeMap,
+    createGemEnvCubeMap,
+    createDiamondMaterial,
+    syncDiamondUniforms,
+    applyDmatInclusions,
+    DEFAULT_DIAMOND_BOOST,
+} from './DiamondShader'
+import { GemRefractionPass } from './GemRefractionPass'
+import { PostPipeline } from './PostPipeline'
+import { StudioGround } from './ShadowMapBaker'
 import { ShaderPipeline } from './ShaderPipeline'
 import { SelectionManager } from './SelectionManager'
 import {
@@ -60,6 +80,7 @@ import {
     setupTransformControls,
     togglePluginEnabled,
     updateBloom,
+    updateCameraFov,
     updateDepthOfField,
     updateGround,
     updateNodeProperties,
@@ -68,26 +89,18 @@ import {
     updateSSBevel,
     updateSSContactShadows,
     updateSSR,
+    updateSceneBackdrop,
     updateTemporalAA,
     updateTonemap,
-    updateCameraFov,
-    updateSceneBackdrop,
     focusMeshById,
 } from './PluginManager'
-
-/**
- * Configure offline decoder paths (`public/libs/`) verified via bundle-0.22.0 REA
- * before instantiating CoreViewerApp / plugins so compressed GLTF & KTX2 load locally.
- */
-function configureLocalDecoders() {
-    if (DRACOLoader2) DRACOLoader2.DRACO_LIBRARY_PATH = '/libs/draco/'
-    if (KTX2LoadPlugin) KTX2LoadPlugin.TRANSCODER_LIBRARY_PATH = '/libs/basis/'
-    if (GLTFMeshOptPlugin) GLTFMeshOptPlugin.DECODER_URL = '/libs/meshopt/meshopt_decoder.module.js'
-}
 
 const _hsTmpV = new Vector3()
 const _hsTmpW = new Vector3()
 const _hsBox = new Box3()
+
+const SHARED_DRACO_LOADER = new DRACOLoader()
+SHARED_DRACO_LOADER.setDecoderPath('/libs/draco/')
 
 function computeMaterialPropSigs({ gemColor, gemPreset, advanced, metalColor, metalFinish, metalControls, meshConfig }) {
     const gemColors = {}
@@ -111,16 +124,16 @@ function computeMaterialPropSigs({ gemColor, gemPreset, advanced, metalColor, me
     }
 }
 
-/**
- * Compute surface vertex anchor point in mesh-local coordinates for clean 3D hotspot placement.
- */
 function pickMeshSurfaceLocalAnchor(mesh, mode = 'top', avoidPoints = []) {
     const pos = mesh?.geometry?.attributes?.position
     mesh.updateWorldMatrix?.(true, false)
     if (!pos || pos.count === 0) {
         _hsBox.setFromObject(mesh)
         _hsBox.getCenter(_hsTmpW)
-        return mesh.worldToLocal(_hsTmpW.clone())
+        return {
+            world: _hsTmpW.clone(),
+            local: mesh.worldToLocal(_hsTmpW.clone()),
+        }
     }
     const stride = Math.max(1, Math.floor(pos.count / 900))
     let bestScore = -Infinity
@@ -129,7 +142,10 @@ function pickMeshSurfaceLocalAnchor(mesh, mode = 'top', avoidPoints = []) {
         _hsTmpV.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld)
         let score = 0
         if (mode === 'metal-top') {
-            score = _hsTmpV.y * 1.35 - Math.abs(_hsTmpV.x) * 0.25 + _hsTmpV.z * 0.12
+            let minD = 999
+            for (const ap of avoidPoints) minD = Math.min(minD, _hsTmpV.distanceTo(ap))
+            const clearBonus = avoidPoints.length > 0 ? Math.min(minD, 1.2) * 1.8 : 0
+            score = clearBonus + _hsTmpV.y * 0.45 + Math.abs(_hsTmpV.x) * 0.42 + _hsTmpV.z * 0.25
         } else if (mode === 'metal-alt') {
             let minD = 999
             for (const ap of avoidPoints) minD = Math.min(minD, _hsTmpV.distanceTo(ap))
@@ -182,8 +198,8 @@ function buildHotspotSpecs(viewer, selectionMgr) {
 
     const specs = []
     const placedWorldPts = []
+    const gemAvoidPts = gems.map((g) => g.center)
 
-    // 1. Metal hotspots (up to 2 distinct metals by groupKey/material)
     const metalBuckets = new Map()
     for (const m of metals) {
         const key = m.matKey || m.groupKey
@@ -198,7 +214,8 @@ function buildHotspotSpecs(viewer, selectionMgr) {
     for (let i = 0; i < Math.min(2, sortedMetalBuckets.length); i++) {
         const [labelKey, bucket] = sortedMetalBuckets[i]
         const anchorItem = bucket[0]
-        const { world, local } = pickMeshSurfaceLocalAnchor(anchorItem.obj, i === 0 ? 'metal-top' : 'metal-alt', placedWorldPts)
+        const avoidList = i === 0 ? gemAvoidPts : [...placedWorldPts, ...gemAvoidPts]
+        const { world, local } = pickMeshSurfaceLocalAnchor(anchorItem.obj, i === 0 ? 'metal-top' : 'metal-alt', avoidList)
         if (i > 0 && placedWorldPts.some((p) => p.distanceTo(world) < 0.24)) continue
         placedWorldPts.push(world)
         specs.push({
@@ -213,7 +230,6 @@ function buildHotspotSpecs(viewer, selectionMgr) {
         })
     }
 
-    // 2. Gem hotspots (Center/Primary + Secondary Group if distinct, max 2)
     if (gems.length > 0) {
         const sortedGems = [...gems].sort((a, b) => b.radius - a.radius)
         const primary = sortedGems[0]
@@ -233,7 +249,6 @@ function buildHotspotSpecs(viewer, selectionMgr) {
                 targetUuids: [primary.obj.uuid],
                 activeColor: primary.colorHex,
             })
-            // Pick an accent stone farthest from already placed hotspots
             let farStone = rest[0]
             let bestMinD = -1
             for (const s of rest) {
@@ -297,6 +312,71 @@ function buildHotspotSpecs(viewer, selectionMgr) {
     return specs
 }
 
+function upgradeToPhysicalMaterial(mat) {
+    if (!mat || mat.isDiamondMaterial || mat.isMeshPhysicalMaterial) return mat
+    return new MeshPhysicalMaterial({
+        name: mat.name,
+        color: mat.color ? mat.color.clone() : new Color('#e2b659'),
+        map: mat.map || null,
+        normalMap: mat.normalMap || null,
+        normalScale: mat.normalScale ? mat.normalScale.clone() : undefined,
+        roughnessMap: mat.roughnessMap || null,
+        metalnessMap: mat.metalnessMap || null,
+        aoMap: mat.aoMap || null,
+        aoMapIntensity: mat.aoMapIntensity ?? 1,
+        emissive: mat.emissive ? mat.emissive.clone() : new Color(0x000000),
+        emissiveIntensity: mat.emissiveIntensity ?? 1,
+        emissiveMap: mat.emissiveMap || null,
+        metalness: mat.metalness ?? 1.0,
+        roughness: mat.roughness ?? 0.08,
+        side: mat.side,
+        transparent: mat.transparent,
+        opacity: mat.opacity,
+        envMapIntensity: mat.envMapIntensity ?? 1.0,
+    })
+}
+
+async function loadTextureByPath(urlOrFile, onProgress = null) {
+    let url = urlOrFile
+    let ext = ''
+    if (typeof urlOrFile === 'object' && urlOrFile.file) {
+        url = URL.createObjectURL(urlOrFile.file)
+        ext = (urlOrFile.path.split('.').pop() || '').toLowerCase()
+    } else {
+        ext = (String(urlOrFile).split('?')[0].split('.').pop() || '').toLowerCase()
+    }
+
+    const cleanup = () => {
+        if (typeof urlOrFile === 'object' && urlOrFile.file && url.startsWith('blob:')) {
+            setTimeout(() => URL.revokeObjectURL(url), 5000)
+        }
+    }
+
+    try {
+        let tex = null
+        if (ext === 'exr') {
+            tex = await new Promise((res, rej) => new EXRLoader().setDataType(HalfFloatType).load(url, res, onProgress, rej))
+        } else if (['png', 'jpg', 'jpeg', 'webp'].includes(ext)) {
+            tex = await new Promise((res, rej) => new TextureLoader().load(url, res, onProgress, rej))
+            if (tex) tex.colorSpace = SRGBColorSpace
+        } else {
+            tex = await new Promise((res, rej) => new RGBELoader().setDataType(HalfFloatType).load(url, res, onProgress, rej))
+        }
+        if (tex) {
+            tex.mapping = EquirectangularReflectionMapping
+            tex.wrapS = RepeatWrapping
+            tex.wrapT = ClampToEdgeWrapping
+            tex.minFilter = LinearFilter
+            tex.magFilter = LinearFilter
+            tex.generateMipmaps = false
+            tex.needsUpdate = true
+        }
+        return tex
+    } finally {
+        cleanup()
+    }
+}
+
 export default function AurumJewelEngine({
     modelPath,
     heroPosition,
@@ -355,7 +435,6 @@ export default function AurumJewelEngine({
     const scrollBoundsRef = useRef(null)
     const mountedRef = useRef(true)
 
-    // Latest prop refs for async callbacks
     const propsRef = useRef({})
     propsRef.current = {
         modelPath,
@@ -395,58 +474,60 @@ export default function AurumJewelEngine({
         onHotspotPositionsRef,
     }
 
-    /**
-     * Ensure any gem-classified mesh has a genuine `DiamondMaterial`.
-     * Returns how many meshes already had authored `DiamondMaterial`s before conversion.
-     */
     const ensureGemMaterials = useCallback((viewer) => {
-        if (!viewer?.scene?.modelRoot) return 0
-        const dp = viewer.getPluginByType?.('Diamond')
+        if (!viewer?.scene?.modelRoot || !viewer?.renderer) return 0
         const sel = selectionRef.current
-        const convertedAny = { flag: false }
+        const gemEnvTex = viewer.gemEnvEquirectTex || viewer.sceneEnvEquirectTex || viewer.gemEnvCubeRT?.texture || viewer.sceneEnvCubeRT?.texture || null
         let preExistingDiamonds = 0
 
         viewer.scene.modelRoot.traverse((obj) => {
             if (!obj.isMesh || obj.userData?.isGroundMesh || obj.name === 'Ground Plane') return
             const cat = sel.classifyMesh(obj)
             const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material
-            if (mat?.isDiamondMaterial) {
-                preExistingDiamonds += 1
+            if (!mat) return
+
+            if (cat !== 'gem') {
+                if (mat.isDiamondMaterial) {
+                    const restored = obj.userData._origPbrMat
+                        ? upgradeToPhysicalMaterial(obj.userData._origPbrMat.clone())
+                        : upgradeToPhysicalMaterial(new MeshPhysicalMaterial({
+                            name: obj.name || 'Metal',
+                            color: new Color(propsRef.current.metalColor || '#d4d5d8'),
+                            metalness: 1.0,
+                            roughness: 0.015,
+                        }))
+                    obj.material = restored
+                    return
+                }
+                const phys = upgradeToPhysicalMaterial(mat)
+                if (phys !== mat) obj.material = phys
                 return
             }
-            if (cat !== 'gem' || !mat) return
 
-            if (dp) {
-                if (obj.modelObject?.isMesh && obj.setMaterial) {
-                    dp.makeDiamondMesh(obj, {
-                        cacheKey: obj.name || obj.uuid,
-                        normalMapRes: 512,
-                        normalMapPrecision: 'medium',
-                    }, {
-                        isDiamondMaterialParameters: true,
-                        color: mat.color ? mat.color.clone() : new Color('#fcfcfc'),
-                    })
-                    convertedAny.flag = true
-                } else {
-                    const dm = new DiamondMaterial({
-                        color: mat.color ? mat.color.clone() : new Color('#fcfcfc'),
-                    })
-                    dm.name = mat.name || obj.name || 'diamond'
-                    dp.prepareDiamondMesh(obj, {
-                        cacheKey: obj.name || obj.uuid,
-                        normalMapRes: 512,
-                        normalMapPrecision: 'medium',
-                    })
-                    dm.envMaps = dp.getEnvMaps()
-                    obj.material = dm
-                    convertedAny.flag = true
-                }
+            if (mat.isDiamondMaterial) {
+                preExistingDiamonds += 1
+                syncDiamondUniforms(mat, obj, gemEnvTex, viewer.gemEnvRotation || 0, true)
+                return
             }
+
+            if (!obj.userData._origPbrMat) {
+                obj.userData._origPbrMat = mat
+            }
+            const prepData = prepareDiamondGeometry(obj.geometry)
+            const normalsCube = captureDiamondNormalsCubeMap(viewer.renderer, obj.geometry, prepData, 512)
+            const dm = createDiamondMaterial(
+                {
+                    name: mat.name || obj.name || 'diamond',
+                    color: mat.color ? mat.color.clone() : new Color('#fcfcfc'),
+                },
+                gemEnvTex,
+                normalsCube,
+                prepData
+            )
+            obj.material = dm
+            syncDiamondUniforms(dm, obj, gemEnvTex, viewer.gemEnvRotation || 0, true)
         })
 
-        if (convertedAny.flag && dp) {
-            dp.refreshEnvMaps?.()
-        }
         return preExistingDiamonds
     }, [])
 
@@ -455,7 +536,7 @@ export default function AurumJewelEngine({
         const cb = propsRef.current.onHotspotPositionsRef?.current
         const specs = hotspotSpecsRef.current
         if (!cb || !specs?.length) return
-        const camObj = viewer.scene?.renderCamera?.cameraObject || viewer.scene?.activeCamera?.cameraObject
+        const camObj = viewer.camera
         const canvas = viewer.canvas
         if (!camObj || !canvas) return
         const w = canvas.clientWidth || canvas.width || 1
@@ -496,17 +577,10 @@ export default function AurumJewelEngine({
         const specs = buildHotspotSpecs(viewer, selectionRef.current)
         hotspotSpecsRef.current = specs
         lastHotspotProjKeyRef.current = ''
-        propsRef.current.onHotspotsUpdated?.(
-            specs.map(({ anchorMesh, ...rest }) => rest)
-        )
+        propsRef.current.onHotspotsUpdated?.(specs.map(({ anchorMesh, ...rest }) => rest))
         projectHotspotsNow(viewer, true)
     }, [projectHotspotsNow])
 
-    /**
-     * Synchronize per-mesh or global diamond + metal optical parameters from React state.
-     * Enforces strict category isolation (gem edits never touch metals; metal edits never touch gems)
-     * and clones shared materials per mesh before any individual/group write.
-     */
     const applyAllMaterials = useCallback((viewer, { forceAll = false, category = 'both', updateGemColor = true } = {}) => {
         if (!viewer?.scene?.modelRoot) return
         const {
@@ -524,8 +598,8 @@ export default function AurumJewelEngine({
         } = propsRef.current
 
         const touched = userTouchedRef.current
-        const wantGems = (category === 'both' || category === 'gem' || forceAll)
-        const wantMetals = (category === 'both' || category === 'metal' || forceAll)
+        const wantGems = category === 'both' || category === 'gem' || forceAll
+        const wantMetals = category === 'both' || category === 'metal' || forceAll
         const allowGemOptics = wantGems && (forceAll || !hasAuthoredMaterialsRef.current || touched.gemOptics || touched.gemColor)
         const allowGemColor = wantGems && (forceAll || !hasAuthoredMaterialsRef.current || touched.gemColor)
         const allowMetal = wantMetals && (forceAll || !hasAuthoredMaterialsRef.current || touched.metal)
@@ -534,42 +608,16 @@ export default function AurumJewelEngine({
         const pipeline = shaderPipelineRef.current
         const sel = selectionRef.current
         const sceneEnvInt = lgt?.envIntensity ?? 1.0
-        const dp = viewer.getPluginByType?.('Diamond')
         const gemGrpSet = Array.isArray(selGemGrp) && selGemGrp.length > 0 ? new Set(selGemGrp) : null
 
         const cloneUniqueMaterial = (obj, mat) => {
             const cloned = mat.clone()
-            const freshUuid = cloned.uuid
-            if (mat.isDiamondMaterial) {
-                if (typeof cloned.copyProps === 'function') {
-                    cloned.copyProps(mat, false, false)
-                }
-                cloned.uuid = freshUuid
-                cloned.color = mat.color ? mat.color.clone() : new Color('#fcfcfc')
-                if (mat.boostFactors && cloned.boostFactors?.copy) {
-                    cloned.boostFactors.copy(mat.boostFactors)
-                }
-                if (mat.normalsCaptureMap) cloned.normalsCaptureMap = mat.normalsCaptureMap
-                if (mat.__envMap) cloned.envMaps = mat.__envMap
-                else if (dp?.getEnvMaps) cloned.envMaps = dp.getEnvMaps()
-            }
             cloned.name = `${mat.name || obj.name || 'Mat'}_${obj.name || obj.uuid.slice(0, 5)}`
-            cloned.userData = { ...(cloned.userData || {}) }
-            cloned.userData.__appliedMeshes = new Set()
-            if (mat.userData?._gemInclusions) {
-                cloned.userData._gemInclusions = { ...mat.userData._gemInclusions }
-            }
-            if (typeof obj.setMaterial === 'function') {
-                obj.setMaterial(cloned)
-            } else {
-                obj.material = cloned
-            }
+            obj.material = cloned
             cloned.needsUpdate = true
-            cloned.setDirty?.()
             return cloned
         }
 
-        // First collect meshes and count material sharing & category cross-sharing
         const entries = []
         const matMeshCounts = new Map()
         const matCatSets = new Map()
@@ -597,7 +645,6 @@ export default function AurumJewelEngine({
                 const hasOverride = override?.type === 'gem'
                 if (!hasOverride && !(allowGemOptics && isTarget)) continue
 
-                // Isolate shared material per mesh if targeted individually/group/override or cross-category shared
                 if (matCrossCategory || (matIsShared && (hasOverride || hasExplicitGemSelection))) {
                     const prevUuid = mat.uuid
                     mat = cloneUniqueMaterial(obj, mat)
@@ -619,6 +666,8 @@ export default function AurumJewelEngine({
                         blurRadius: mergedOptical?.inclusionBlur,
                         surfaceScale: mergedOptical?.inclusionSurfaceScale,
                         normalScale: mergedOptical?.inclusionNormalScale,
+                        variableBlur: mergedOptical?.variableBlur,
+                        useInclusion: mergedOptical?.useInclusion,
                     })
                 }
             } else {
@@ -665,9 +714,6 @@ export default function AurumJewelEngine({
         viewer.setDirty?.()
     }, [])
 
-    /**
-     * Apply studio post-processing and ground shadow/reflection plugins.
-     */
     const applyPostAndGround = useCallback((viewer) => {
         if (!viewer) return
         const { pp: p, lighting: lgt, scenePreset: sp, bgColor: bg, backdropConfig: bc, qualityTier: qTier } = propsRef.current
@@ -692,43 +738,23 @@ export default function AurumJewelEngine({
             qualityTier: qTier,
         })
 
-        updateDepthOfField(viewer, {
-            enabled: Boolean(p?.dof ?? false),
-        })
-
+        updateDepthOfField(viewer, { enabled: Boolean(p?.dof ?? false) })
         updateSSAO(viewer, {
             enabled: p?.ssao ?? true,
             intensity: p?.ssaoIntensity ?? 0.25,
             radius: p?.ssaoRadius ?? 1.0,
-            useSmallScaleAO: p?.ssaoCavity ?? false,
             qualityTier: qTier,
         })
-
         updateSSR(viewer, {
             enabled: p?.ssr ?? true,
             intensity: p?.ssrIntensity ?? 1.0,
             power: p?.ssrPower ?? 1.1,
-            tolerance: p?.ssrTolerance ?? 0.5,
             qualityTier: qTier,
         })
-
-        updateSSBevel(viewer, {
-            enabled: p?.ssBevel ?? false,
-            radius: p?.ssBevelRadius ?? 2.0,
-        })
-
-        updateSSContactShadows(viewer, {
-            enabled: p?.sscs ?? false,
-            intensity: p?.sscsIntensity ?? 1.0,
-            radius: p?.sscsRadius ?? 0.015,
-        })
-
+        updateSSBevel(viewer, { enabled: p?.ssBevel ?? false, radius: p?.ssBevelRadius ?? 2.0 })
+        updateSSContactShadows(viewer, { enabled: p?.sscs ?? false, intensity: p?.sscsIntensity ?? 1.0, radius: p?.sscsRadius ?? 0.015 })
         updateTemporalAA(viewer, p?.taa ?? false)
-        updateProgressive(viewer, {
-            enabled: p?.progressive ?? true,
-            maxFrameCount: p?.progressiveFrames ?? 36,
-            qualityTier: qTier,
-        })
+        updateProgressive(viewer, { enabled: p?.progressive ?? true, maxFrameCount: p?.progressiveFrames ?? 36, qualityTier: qTier })
 
         const wantGround = p?.groundEnabled ?? (sp?.shadows !== false)
         updateGround(viewer, {
@@ -757,7 +783,6 @@ export default function AurumJewelEngine({
             tonemapGround: true,
             limitCameraAboveGround: false,
             softContactShadow: Boolean(p?.softContactShadow),
-            stageColor: bg || sp?.bgColor || '#ffffff',
             floorMatte: Boolean(bc?.matteEnabled) && (bc?.matteScope === 'floor' || bc?.matteScope === 'both')
                 ? Number(bc?.matteStrength ?? 0.85)
                 : 0,
@@ -765,41 +790,48 @@ export default function AurumJewelEngine({
         })
 
         if (viewer.scene) {
-            viewer.scene.fixedEnvMapDirection = true
             viewer.scene.environmentIntensity = lgt?.envIntensity ?? sp?.envIntensity ?? 1.0
             if (viewer.scene.environmentRotation?.set) {
                 viewer.scene.environmentRotation.set(0, Number(lgt?.envRotation ?? 0), 0)
             }
         }
 
-        const dp = viewer.getPluginByType?.('Diamond')
-        if (dp && lgt?.gemEnvRotation !== undefined) {
-            dp.envMapRotation = Number(lgt.gemEnvRotation)
+        if (lgt?.gemEnvRotation !== undefined) {
+            viewer.gemEnvRotation = Number(lgt.gemEnvRotation)
         }
-
         if (lgt?.cameraFov !== undefined) {
             updateCameraFov(viewer, lgt.cameraFov)
         }
         selectionRef.current?.syncOptions(viewer, propsRef.current.pickingOpts)
+        viewer.setDirty?.()
     }, [])
 
-    /**
-     * Load metal/scene HDR environment map without overriding a dedicated diamond HDRI.
-     */
     const loadEnvironment = useCallback(async (viewer, path, isCancelled = () => !mountedRef.current, forceReload = false) => {
         if (!viewer || !path || isCancelled()) return
         if (!forceReload && currentEnvRef.current === path) return
         currentEnvRef.current = path
 
         try {
-            await viewer.setEnvironmentMap(path, { setBackground: false })
-            if (isCancelled()) return
-
-            const dp = viewer.getPluginByType?.('Diamond')
-            if (dp && !propsRef.current.gemEnvPath) {
-                dp.forceSceneEnvMap = true
-                dp.refreshEnvMaps?.()
+            const equirect = await loadTextureByPath(path)
+            if (isCancelled() || !equirect || currentEnvRef.current !== path) {
+                equirect?.dispose?.()
+                return
             }
+
+            const pmremTarget = viewer.pmremGenerator.fromEquirectangular(equirect)
+            viewer.scenePmremRT?.dispose?.()
+            viewer.scenePmremRT = pmremTarget
+            viewer.scene.environment = pmremTarget.texture
+
+            viewer.sceneEnvEquirectTex?.dispose?.()
+            viewer.sceneEnvEquirectTex = equirect
+
+            const gemEnvTex = viewer.gemEnvEquirectTex || viewer.sceneEnvEquirectTex || viewer.gemEnvCubeRT?.texture || viewer.sceneEnvCubeRT?.texture || null
+            viewer.scene.modelRoot?.traverse?.((obj) => {
+                if (obj.isMesh && obj.material?.isDiamondMaterial) {
+                    syncDiamondUniforms(obj.material, obj, gemEnvTex, viewer.gemEnvRotation || 0, true)
+                }
+            })
             viewer.setDirty?.()
         } catch (err) {
             console.error('[AurumStudio] Failed to load environment:', path, err)
@@ -807,49 +839,43 @@ export default function AurumJewelEngine({
         }
     }, [])
 
-    /**
-     * Load dedicated high-contrast HDRI into `DiamondPlugin.envMap` (`GemEnvironment`)
-     * independently of `scene.environment`, matching multi-env studio scenes.
-     */
     const loadGemEnvironment = useCallback(async (viewer, path, isCancelled = () => !mountedRef.current, forceReload = false) => {
         if (!viewer || isCancelled()) return
         const normalized = path || ''
         if (!forceReload && currentGemEnvRef.current === normalized) return
         currentGemEnvRef.current = normalized
 
-        const dp = viewer.getPluginByType?.('Diamond')
-        if (!dp) return
-
         try {
             if (!normalized) {
-                dp.envMap = null
-                dp.forceSceneEnvMap = true
-                dp.refreshEnvMaps?.()
-                viewer.setDirty?.()
-                return
-            }
-
-            const tex = await viewer.assetManager?.importer?.importSingle?.(normalized)
-            if (isCancelled() || currentGemEnvRef.current !== normalized) return
-
-            if (tex) {
-                dp.envMap = tex
-                dp.forceSceneEnvMap = false
-                if (propsRef.current.lighting?.gemEnvRotation !== undefined) {
-                    dp.envMapRotation = Number(propsRef.current.lighting.gemEnvRotation)
+                viewer.gemEnvEquirectTex?.dispose?.()
+                viewer.gemEnvEquirectTex = null
+                viewer.gemEnvCubeRT?.dispose?.()
+                viewer.gemEnvCubeRT = null
+            } else {
+                const equirect = await loadTextureByPath(normalized)
+                if (isCancelled() || currentGemEnvRef.current !== normalized) {
+                    equirect?.dispose?.()
+                    return
                 }
-                dp.refreshEnvMaps?.()
-                viewer.setDirty?.()
+                if (equirect) {
+                    viewer.gemEnvEquirectTex?.dispose?.()
+                    viewer.gemEnvEquirectTex = equirect
+                }
             }
+
+            const gemEnvTex = viewer.gemEnvEquirectTex || viewer.sceneEnvEquirectTex || viewer.gemEnvCubeRT?.texture || viewer.sceneEnvCubeRT?.texture || null
+            viewer.scene.modelRoot?.traverse?.((obj) => {
+                if (obj.isMesh && obj.material?.isDiamondMaterial) {
+                    syncDiamondUniforms(obj.material, obj, gemEnvTex, viewer.gemEnvRotation || 0, true)
+                }
+            })
+            viewer.setDirty?.()
         } catch (err) {
             console.error('[AurumStudio] Failed to load diamond HDRI:', normalized, err)
             if (currentGemEnvRef.current === normalized) currentGemEnvRef.current = null
         }
     }, [])
 
-    /**
-     * Load GLB/GLTF model and preserve authored materials/configurators while syncing local HDRIs.
-     */
     const loadModel = useCallback(async (viewer, pathOrAsset, isCancelled = () => !mountedRef.current, customDropOpts = null) => {
         if (!viewer || !pathOrAsset || isCancelled()) return
         const isFileAsset = typeof pathOrAsset === 'object' && pathOrAsset.file
@@ -869,23 +895,76 @@ export default function AurumJewelEngine({
         const label = (isFileAsset ? pathOrAsset.path : pathOrAsset).split('/').pop()
         onProg?.({ progress: 5, file: label, isReady: false })
 
+        let blobUrl = null
         try {
             transformCtrlRef.current?.attach?.(null, false)
             selectionRef.current.clearSelection()
-            viewer.scene.disposeSceneModels?.()
+            viewer.scene.disposeSceneModels()
 
-            const loadOpts = {
-                autoCenter: dOpts.autoCenter !== false,
-                autoScale: dOpts.autoScale !== false,
-                autoScaleRadius: Number(dOpts.autoScaleRadius) || 2.0,
-            }
-            if (isFileAsset && viewer.assetManager?.addAssetSingle) {
-                await viewer.assetManager.addAssetSingle(pathOrAsset, loadOpts)
+            const targetUrl = isFileAsset ? (blobUrl = URL.createObjectURL(pathOrAsset.file)) : pathOrAsset
+            const ext = (isFileAsset ? pathOrAsset.path : pathOrAsset).split('?')[0].split('.').pop()?.toLowerCase() || 'glb'
+
+            let loadedRoot = null
+            let animations = []
+
+            if (ext === 'obj') {
+                loadedRoot = await new Promise((res, rej) => new OBJLoader().load(targetUrl, res, undefined, rej))
+            } else if (ext === 'fbx') {
+                loadedRoot = await new Promise((res, rej) => new FBXLoader().load(targetUrl, res, undefined, rej))
+                animations = loadedRoot?.animations || []
             } else {
-                await viewer.load(pathOrAsset, loadOpts)
+                const loader = new GLTFLoader()
+                loader.setDRACOLoader(SHARED_DRACO_LOADER)
+                loader.setMeshoptDecoder(MeshoptDecoder)
+                const gltf = await new Promise((res, rej) => {
+                    loader.load(
+                        targetUrl,
+                        res,
+                        (evt) => {
+                            if (evt?.total > 0) {
+                                const pct = Math.min(88, Math.max(12, Math.round((evt.loaded / evt.total) * 85)))
+                                onProg?.({ progress: pct, file: label, loaded: evt.loaded, total: evt.total, isReady: false })
+                            }
+                        },
+                        rej
+                    )
+                })
+                loadedRoot = gltf.scene || gltf.scenes?.[0] || new Group()
+                animations = gltf.animations || []
             }
 
-            if (isCancelled()) return
+            if (isCancelled() || !loadedRoot) return
+
+            loadedRoot.updateMatrixWorld(true)
+            const autoScale = dOpts.autoScale !== false
+            const autoCenter = dOpts.autoCenter !== false
+            const autoScaleRadius = Number(dOpts.autoScaleRadius) || 2.0
+
+            if (autoScale) {
+                const box = new Box3().setFromObject(loadedRoot)
+                if (!box.isEmpty()) {
+                    const size = box.getSize(new Vector3())
+                    const maxDim = Math.max(size.x, size.y, size.z, 1e-4)
+                    const factor = (autoScaleRadius * 2) / maxDim
+                    loadedRoot.scale.multiplyScalar(factor)
+                    loadedRoot.updateMatrixWorld(true)
+                }
+            }
+            if (autoCenter) {
+                const box = new Box3().setFromObject(loadedRoot)
+                if (!box.isEmpty()) {
+                    const center = box.getCenter(new Vector3())
+                    loadedRoot.position.sub(center)
+                    loadedRoot.updateMatrixWorld(true)
+                }
+            }
+
+            viewer.scene.modelRoot.add(loadedRoot)
+            viewer.animations = animations
+            viewer.mixer = animations.length > 0 ? new AnimationMixer(loadedRoot) : null
+            viewer._actions = new Map()
+            viewer._materialConfigurators = []
+            viewer._cameraViews = []
 
             const preExistingDiamonds = ensureGemMaterials(viewer)
 
@@ -895,32 +974,25 @@ export default function AurumJewelEngine({
 
             const cfgs = extractModelConfigurators(viewer)
             onCfg?.(cfgs)
-
             onHier?.(buildSceneHierarchy(viewer))
 
             if ((cfgs.materialVariations?.length || 0) === 0) {
-                const matCount = countConfigurableSceneMaterials(viewer)
-                onDetectConf?.(matCount)
+                onDetectConf?.(countConfigurableSceneMaterials(viewer))
             } else {
                 onDetectConf?.(0)
             }
 
-            // Snapshot current props and reset edit flags so authored GLB materials stay authentic on load
             scrollBoundsRef.current = null
             const p = propsRef.current
-            hasAuthoredMaterialsRef.current = preExistingDiamonds > 0 || (cfgs.materialVariations?.length || 0) > 0 || (cfgs.switchVariations?.length || 0) > 0
+            hasAuthoredMaterialsRef.current = preExistingDiamonds > 0
             userTouchedRef.current = { gemColor: false, gemOptics: false, metal: false }
             prevPropSigsRef.current = computeMaterialPropSigs(p)
 
-            if (!hasAuthoredMaterialsRef.current) {
-                applyAllMaterials(viewer, { forceAll: true, category: 'both' })
-            }
+            applyAllMaterials(viewer, { forceAll: true, category: 'both' })
 
-            // Override embedded GLB background (e.g. baked backdrop tints), DoF, and HDRIs
             if (!tryonRef.current.active) {
                 updateSceneBackdrop(viewer, p.backdropConfig || { bgColor: p.bgColor || '#ffffff', bgType: 'solid' })
             }
-            viewer.scene.fixedEnvMapDirection = true
 
             if (p.envPath) {
                 await loadEnvironment(viewer, p.envPath, isCancelled, true)
@@ -930,622 +1002,633 @@ export default function AurumJewelEngine({
             }
 
             applyPostAndGround(viewer)
-            viewer.renderer?.refreshPipeline?.()
             updateCameraFov(viewer, p.lighting?.cameraFov ?? 25)
-
-            // Fit camera smoothly from upright hero view after macro FOV and bounds settle
-            await resetCameraView(viewer, 450, p.heroPosition)
+            await resetCameraView(viewer, 420, p.heroPosition)
             enforceCameraNearFar(viewer)
             applyGpuOptimizations(viewer, p.pp?.progressiveFrames ?? 36, p.qualityTier)
             refreshHotspots(viewer)
-            viewer.getPluginByType?.('Ground')?.bakeShadows?.()
-            if (p.embedMode) {
-                viewer.setDirty?.()
-                viewer.renderer?.render?.()
-            }
+            viewer.ground?.resetBake?.()
+            viewer.renderFrame(true)
         } catch (err) {
             console.error('[AurumStudio] Failed to load model:', modelKey, err)
             if (currentModelRef.current === modelKey) currentModelRef.current = null
         } finally {
+            if (blobUrl) setTimeout(() => URL.revokeObjectURL(blobUrl), 5000)
             if (!isCancelled()) {
                 onProg?.({ progress: 100, file: '', isReady: true })
             }
         }
     }, [ensureGemMaterials, applyAllMaterials, applyPostAndGround, loadEnvironment, loadGemEnvironment, refreshHotspots])
 
-    // ─── 1. Initialize CoreViewerApp once on mount ───────────────────────────────────────
     useEffect(() => {
         const canvas = canvasRef.current
         if (!canvas) return
 
         mountedRef.current = true
         let cancelled = false
-        let viewer = null
-        let importer = null
 
-        const onStart = (e) => propsRef.current.onLoadProgress?.({
-            progress: 10,
-            file: (e?.url || '').split('/').pop(),
-            isReady: false,
+        const profile = getDeviceQualityProfile(propsRef.current.qualityTier)
+        const w = Math.max(1, canvas.clientWidth || 1280)
+        const h = Math.max(1, canvas.clientHeight || 720)
+
+        const renderer = new WebGLRenderer({
+            canvas,
+            antialias: true,
+            alpha: true,
+            preserveDrawingBuffer: true,
+            powerPreference: 'high-performance',
         })
-        const onProgress = (e) => {
-            const pct = e?.total > 0 ? Math.min(95, Math.round((e.loaded / e.total) * 95)) : 50
-            propsRef.current.onLoadProgress?.({
-                progress: pct,
-                file: (e?.url || '').split('/').pop(),
-                loaded: e?.loaded,
-                total: e?.total,
-                isReady: false,
-            })
+        renderer.setPixelRatio(profile.baseDpr)
+        renderer.setSize(w, h, false)
+        renderer.outputColorSpace = LinearSRGBColorSpace
+        renderer.toneMapping = NoToneMapping
+        renderer.shadowMap.enabled = true
+        renderer.shadowMap.type = PCFSoftShadowMap
+
+        const pmremGenerator = new PMREMGenerator(renderer)
+        pmremGenerator.compileEquirectangularShader()
+
+        const scene = new Scene()
+        scene.background = new Color(propsRef.current.bgColor || '#ffffff')
+        const modelRoot = new Group()
+        modelRoot.name = 'AurumModelRoot'
+        scene.add(modelRoot)
+        scene.modelRoot = modelRoot
+        scene.getModelBounds = () => {
+            if (!modelRoot || modelRoot.children.length === 0) return null
+            modelRoot.updateMatrixWorld(true)
+            return new Box3().setFromObject(modelRoot)
         }
-        const onLoad = () => {
-            if (!currentModelRef.current) return
-            propsRef.current.onLoadProgress?.({
-                progress: 100,
-                file: '',
-                isReady: true,
-            })
+        scene.disposeSceneModels = () => {
+            while (modelRoot.children.length > 0) {
+                const child = modelRoot.children[0]
+                modelRoot.remove(child)
+                child.traverse?.((obj) => {
+                    if (obj.geometry) {
+                        obj.geometry.userData?._normalsCaptureMap?.dispose?.()
+                        obj.geometry.dispose()
+                    }
+                    if (obj.material) {
+                        const mats = Array.isArray(obj.material) ? obj.material : [obj.material]
+                        mats.forEach((m) => m?.dispose?.())
+                    }
+                })
+            }
         }
-        const onError = () => propsRef.current.onLoadProgress?.({
-            progress: 100,
-            file: 'Error loading asset',
-            isReady: true,
+
+        const camera = new PerspectiveCamera(propsRef.current.lighting?.cameraFov ?? 25, w / h, 0.08, 220)
+        camera.position.set(0.35, 0.88, 4.45)
+
+        const controls = new OrbitControls(camera, canvas)
+        controls.enableDamping = true
+        controls.dampingFactor = 0.08
+        controls.enableZoom = !propsRef.current.embedMode
+        controls.autoRotate = Boolean(propsRef.current.autoRotate)
+        controls.autoRotateSpeed = 1.6
+
+        const post = new PostPipeline(renderer, scene, camera, w, h)
+        post.setSize(w, h, profile.baseDpr)
+
+        const ground = new StudioGround(renderer, scene)
+        ground.setReflectorResolution(profile.reflectorSize)
+
+        const gemRefractionPass = new GemRefractionPass(renderer, scene, camera, w, h, profile.baseDpr)
+
+        let needsRender = true
+        let rafId = 0
+        let lastFrameTime = performance.now()
+        let lastCamHash = ''
+
+        const viewer = {
+            canvas,
+            renderer,
+            pmremGenerator,
+            scene,
+            camera,
+            controls,
+            post,
+            ground,
+            gemRefractionPass,
+            scenePmremRT: null,
+            sceneEnvCubeRT: null,
+            gemEnvCubeRT: null,
+            gemEnvRotation: Number(propsRef.current.lighting?.gemEnvRotation ?? 0),
+            qualityTier: profile.tier,
+            maxProgressiveFrames: profile.maxProgressiveFrames,
+            mixer: null,
+            animations: [],
+            _actions: new Map(),
+            _materialConfigurators: [],
+            _switchNodes: [],
+            _cameraViews: [],
+            _cameraAnimCancel: null,
+            setDirty() {
+                needsRender = true
+            },
+            markDirty() {
+                needsRender = true
+            },
+            resize(nextW, nextH) {
+                const cw = Math.max(1, Math.floor(nextW ?? canvas.clientWidth ?? 1280))
+                const ch = Math.max(1, Math.floor(nextH ?? canvas.clientHeight ?? 720))
+                const dpr = renderer.getPixelRatio()
+                camera.aspect = cw / ch
+                camera.updateProjectionMatrix()
+                renderer.setSize(cw, ch, false)
+                post.setSize(cw, ch, dpr)
+                gemRefractionPass.setSize(cw, ch, dpr)
+                needsRender = true
+            },
+            renderFrame(force = false) {
+                const now = performance.now()
+                const dt = Math.min(0.1, (now - lastFrameTime) / 1000)
+                lastFrameTime = now
+
+                if (viewer.mixer) {
+                    viewer.mixer.update(dt)
+                }
+
+                controls.update()
+                const camHash = `${camera.position.x.toFixed(4)},${camera.position.y.toFixed(4)},${camera.position.z.toFixed(4)},${controls.target.x.toFixed(4)},${controls.target.y.toFixed(4)},${controls.target.z.toFixed(4)}`
+                const camMoved = camHash !== lastCamHash
+                lastCamHash = camHash
+
+                const shadowPending = Boolean(
+                    ground.config.visible &&
+                    ground.config.bakedShadows &&
+                    !ground.config.groundReflection &&
+                    !ground.draggingTransform &&
+                    modelRoot.children.length > 0 &&
+                    ground.frameNumber < (ground.config.maxFrameNumber || 48)
+                )
+
+                const tryonVideoPlaying = Boolean(tryonRef.current.active && tryonRef.current.videoEl)
+                const shouldDraw = force || needsRender || camMoved || controls.autoRotate || shadowPending || tryonVideoPlaying
+                if (!shouldDraw) return false
+                needsRender = false
+
+                const gemEnvTex = viewer.gemEnvEquirectTex || viewer.sceneEnvEquirectTex || viewer.gemEnvCubeRT?.texture || viewer.sceneEnvCubeRT?.texture || null
+                const gemRot = viewer.gemEnvRotation || 0
+                modelRoot.traverse((obj) => {
+                    if (obj.isMesh && obj.material?.isDiamondMaterial) {
+                        syncDiamondUniforms(obj.material, obj, gemEnvTex, gemRot, true)
+                    }
+                })
+
+                gemRefractionPass.renderIfNeeded(modelRoot)
+
+                if (shadowPending) {
+                    const batch = ground.frameNumber === 0 ? 18 : ground.frameNumber < 72 ? 4 : 2
+                    ground.bakeStep(modelRoot, batch)
+                }
+
+                if (ground.config.visible && ground.config.groundReflection) {
+                    ground.renderReflection(camera)
+                }
+
+                post.render(dt)
+                projectHotspotsNow(viewer, false)
+                return true
+            },
+            dispose() {
+                if (rafId) cancelAnimationFrame(rafId)
+                viewer._cameraAnimCancel?.()
+                controls.dispose()
+                post.dispose()
+                ground.dispose()
+                gemRefractionPass.dispose()
+                scene.disposeSceneModels()
+                viewer.scenePmremRT?.dispose?.()
+                viewer.sceneEnvEquirectTex?.dispose?.()
+                viewer.gemEnvEquirectTex?.dispose?.()
+                viewer.sceneEnvCubeRT?.dispose?.()
+                viewer.gemEnvCubeRT?.dispose?.()
+                pmremGenerator.dispose()
+                renderer.dispose()
+            },
+        }
+
+        const loop = () => {
+            if (cancelled) return
+            viewer.renderFrame(false)
+            rafId = requestAnimationFrame(loop)
+        }
+        rafId = requestAnimationFrame(loop)
+
+        // Studio accent lights default to 0 (engine uses pure HDRI IBL + Ground ShadowBaker)
+        const keyInt = propsRef.current.lighting?.keyIntensity ?? 0
+        const keyLight = new DirectionalLight('#ffffff', keyInt)
+        keyLight.position.set(3.5, 6.0, 4.0)
+        keyLight.visible = keyInt > 0.001
+        keyLightRef.current = keyLight
+
+        const fillInt = propsRef.current.lighting?.fillIntensity ?? 0
+        const fillLight = new DirectionalLight('#e8f0ff', fillInt)
+        fillLight.position.set(-4.0, 2.5, -3.5)
+        fillLight.visible = fillInt > 0.001
+        fillLightRef.current = fillLight
+
+        const ambInt = propsRef.current.lighting?.ambientIntensity ?? 0
+        const ambientLight = new AmbientLight('#ffffff', ambInt)
+        ambientLight.visible = ambInt > 0.001
+        ambientLightRef.current = ambientLight
+
+        scene.add(keyLight)
+        scene.add(fillLight)
+        scene.add(ambientLight)
+
+        viewer.__focusMeshById = (uuid, ms) => focusMeshById(viewer, uuid, ms)
+
+        selectionRef.current.attachPlugins(viewer, (mesh) => {
+            if (!mesh) {
+                transformCtrlRef.current?.attach?.(null, false)
+                propsRef.current.onMeshSelected?.(null)
+                return
+            }
+            const cat = selectionRef.current.getMeshCategory(mesh)
+            const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material
+            if (transformCtrlRef.current?.controls?.enabled) {
+                transformCtrlRef.current.attach(mesh, true)
+            }
+            propsRef.current.onMeshSelected?.({
+                uuid: mesh.uuid,
+                name: mesh.name || 'Unnamed Part',
+                category: cat,
+                isDiamondMaterial: Boolean(mat?.isDiamondMaterial),
+                materialName: mat?.name || '',
+                matUuid: mat?.uuid || '',
+                visible: mesh.visible !== false,
+                castShadow: Boolean(mesh.castShadow),
+                receiveShadow: Boolean(mesh.receiveShadow),
+                frustumCulled: mesh.frustumCulled !== false,
+                renderOrder: mesh.renderOrder || 0,
+                position: mesh.position ? [mesh.position.x, mesh.position.y, mesh.position.z] : [0, 0, 0],
+                rotation: mesh.rotation ? [mesh.rotation.x, mesh.rotation.y, mesh.rotation.z] : [0, 0, 0],
+                scale: mesh.scale ? [mesh.scale.x, mesh.scale.y, mesh.scale.z] : [1, 1, 1],
+                parentUuid: mesh.parent?.uuid || null,
+            })
+        }, propsRef.current.pickingOpts)
+
+        transformCtrlRef.current = setupTransformControls(viewer, (obj) => {
+            projectHotspotsNow(viewer, true)
+            propsRef.current.onTransformUpdated?.({
+                uuid: obj.uuid,
+                position: [obj.position.x, obj.position.y, obj.position.z],
+                rotation: [obj.rotation.x, obj.rotation.y, obj.rotation.z],
+                scale: [obj.scale.x, obj.scale.y, obj.scale.z],
+            })
+        })
+
+        const cancelCamAnim = () => viewer._cameraAnimCancel?.()
+        controls.addEventListener('start', cancelCamAnim)
+
+        updateSceneBackdrop(viewer, propsRef.current.backdropConfig || { bgColor: propsRef.current.bgColor || '#ffffff', bgType: 'solid' })
+
+        viewerRef.current = viewer
+        if (import.meta.env?.DEV && typeof window !== 'undefined' && !propsRef.current.embedMode) {
+            window.__aurumDevViewer = viewer
+        }
+
+        propsRef.current.onViewerReady?.({
+            viewer,
+            animateCameraView: (preset, durationMs) => animateToCameraPreset(viewer, preset, durationMs),
+            resetCamera: (durationMs) => resetCameraView(viewer, durationMs, propsRef.current.heroPosition),
+            fitScene: (durationMs = 550) => resetCameraView(viewer, durationMs, propsRef.current.heroPosition),
+            setScrollOrbitPose: ({ azimuth = 0.42, polar = 1.05, distScale = 1.48, shiftX = 0, shiftY = 0 } = {}) => {
+                if (!modelRoot) return
+                if (!scrollBoundsRef.current) {
+                    const bounds = scene.getModelBounds()
+                    const center = bounds && !bounds.isEmpty() ? bounds.getCenter(new Vector3()) : new Vector3(0, 0, 0)
+                    const size = bounds && !bounds.isEmpty() ? bounds.getSize(new Vector3()) : new Vector3(2, 2, 2)
+                    const maxDim = Math.max(size.x, size.y, size.z, 0.5)
+                    scrollBoundsRef.current = { center, maxDim }
+                }
+                const { center, maxDim } = scrollBoundsRef.current
+                const fovRad = ((camera.fov ?? 24) * Math.PI) / 180
+                const cw = canvas.clientWidth || 1280
+                const ch = canvas.clientHeight || 800
+                const aspect = cw / Math.max(1, ch)
+                const aspectMult = aspect < 0.9 ? Math.min(1.55, 1.02 / Math.max(0.62, aspect)) : 1.0
+                const fitDist = (maxDim * 0.5 / Math.tan(fovRad * 0.5)) * distScale * aspectMult
+                const clampedPolar = Math.max(0.16, Math.min(Math.PI * 0.48, polar))
+                const sinP = Math.sin(clampedPolar)
+                const rightX = Math.cos(azimuth)
+                const rightZ = -Math.sin(azimuth)
+                const tx = center.x - rightX * shiftX * maxDim
+                const ty = center.y + shiftY * maxDim
+                const tz = center.z - rightZ * shiftX * maxDim
+                camera.position.set(
+                    tx + fitDist * sinP * Math.sin(azimuth),
+                    ty + fitDist * Math.cos(clampedPolar),
+                    tz + fitDist * sinP * Math.cos(azimuth)
+                )
+                controls.target.set(tx, ty, tz)
+                controls.update()
+                viewer.setDirty()
+                projectHotspotsNow(viewer, false)
+            },
+            focusCameraView: (camView, durationMs = 700) => animateToCameraPreset(viewer, camView?._raw || camView, durationMs),
+            focusMesh: (uuid) => focusMeshById(viewer, uuid),
+            exportSnapshot: (opts) => exportSnapshot(viewer, opts),
+            exportGlb: (opts) => exportSceneGlb(viewer, opts),
+            record360: (opts) => record360Turntable(viewer, opts),
+            exportVjson: () => ({
+                version: 'aurum-studio-2.0',
+                camera: { position: camera.position.toArray(), target: controls.target.toArray(), fov: camera.fov },
+                post: post.state,
+                ground: ground.config,
+            }),
+            importVjson: async (json) => {
+                if (!json) return false
+                if (json.camera?.position) camera.position.fromArray(json.camera.position)
+                if (json.camera?.target) controls.target.fromArray(json.camera.target)
+                if (json.camera?.fov) updateCameraFov(viewer, json.camera.fov)
+                controls.update()
+                viewer.setDirty()
+                return true
+            },
+            importLocalFile: async (file, customDropOpts) => {
+                if (!file) return false
+                const ext = (file.name.split('.').pop() || '').toLowerCase()
+                if (['glb', 'gltf', 'obj', 'fbx'].includes(ext)) {
+                    await loadModel(viewer, { path: file.name, file }, () => !mountedRef.current, customDropOpts)
+                    return 'model'
+                }
+                if (['hdr', 'exr'].includes(ext)) {
+                    await loadEnvironment(viewer, { path: file.name, file }, () => !mountedRef.current, true)
+                    return 'env'
+                }
+                if (['png', 'jpg', 'jpeg', 'webp'].includes(ext)) {
+                    const { texture } = await loadImageFileAsTexture(file)
+                    updateSceneBackdrop(viewer, { bgType: 'texture', customTexture: texture, bgColor: '#ffffff' })
+                    return 'bg'
+                }
+                if (['json', 'vjson'].includes(ext)) {
+                    const text = await file.text()
+                    const json = JSON.parse(text)
+                    if (json.camera?.position) camera.position.fromArray(json.camera.position)
+                    if (json.camera?.target) controls.target.fromArray(json.camera.target)
+                    controls.update()
+                    viewer.setDirty()
+                    return 'vjson'
+                }
+                return false
+            },
+            loadCustomGemEnvFile: async (file) => {
+                if (!file) return false
+                await loadGemEnvironment(viewer, { path: file.name, file }, () => !mountedRef.current, true)
+                return true
+            },
+            bakeGroundShadows: () => {
+                ground.resetBake()
+                viewer.setDirty()
+            },
+            applyRainbow: (opts) => applyRainbowDiamonds(viewer, opts),
+            createDefaultConfigurator: async () => {
+                const cfgs = await createDefaultMaterialConfigurator(viewer)
+                if (cfgs) propsRef.current.onConfiguratorsDiscovered?.(cfgs)
+                return cfgs
+            },
+            applyMaterialVariation: (variation, matUuid) => {
+                const rawVar = variation?._raw || variation
+                if (!rawVar?.materials) return false
+                const idx = rawVar.materials.findIndex((m) => m.uuid === matUuid)
+                const chosenMat = rawVar.materials[idx >= 0 ? idx : 0]
+                if (!chosenMat) return false
+                rawVar.selectedIndex = idx >= 0 ? idx : 0
+                for (const mesh of rawVar.meshes || []) {
+                    mesh.material = chosenMat
+                }
+                hasAuthoredMaterialsRef.current = true
+                userTouchedRef.current = { gemColor: false, gemOptics: false, metal: false }
+                propsRef.current.onConfiguratorsDiscovered?.(extractModelConfigurators(viewer))
+                viewer.setDirty()
+                return true
+            },
+            selectSwitchNode: () => false,
+            selectMeshById: (uuid) => {
+                if (!uuid) {
+                    selectionRef.current.clearSelection()
+                    transformCtrlRef.current?.attach?.(null, false)
+                    return
+                }
+                const target = findObjectByUuid(viewer, uuid)
+                selectionRef.current.selectMesh(target)
+            },
+            selectMeshesByIds: (uuids = []) => {
+                const objs = (uuids || []).map((id) => findObjectByUuid(viewer, id)).filter(Boolean)
+                selectionRef.current.selectMeshes(objs, false)
+            },
+            selectParent: (uuid) => {
+                const obj = findObjectByUuid(viewer, uuid)
+                if (!obj?.parent || obj.parent === modelRoot) return null
+                selectionRef.current.selectMesh(obj.parent)
+                return obj.parent.uuid
+            },
+            reclassifyMesh: (uuid, category) => {
+                if (!uuid) return
+                selectionRef.current.setMeshCategory(uuid, category)
+                ensureGemMaterials(viewer)
+                const discovered = selectionRef.current.discoverSceneMeshes(viewer.scene)
+                propsRef.current.onSceneMeshesDiscovered?.(discovered)
+                propsRef.current.onHierarchyUpdated?.(buildSceneHierarchy(viewer))
+                refreshHotspots(viewer)
+                applyAllMaterials(viewer, { forceAll: true, category: 'both' })
+                viewer.renderFrame?.(true)
+            },
+            refreshHotspots: () => refreshHotspots(viewer),
+            updateNodeProps: (uuid, patch) => {
+                const obj = updateNodeProperties(viewer, uuid, patch)
+                propsRef.current.onHierarchyUpdated?.(buildSceneHierarchy(viewer))
+                return Boolean(obj)
+            },
+            removeSelectedNode: (uuid) => {
+                const obj = findObjectByUuid(viewer, uuid)
+                if (!obj) return false
+                obj.visible = false
+                selectionRef.current.clearSelection()
+                transformCtrlRef.current?.attach?.(null, false)
+                propsRef.current.onSceneMeshesDiscovered?.(selectionRef.current.discoverSceneMeshes(viewer.scene))
+                propsRef.current.onHierarchyUpdated?.(buildSceneHierarchy(viewer))
+                viewer.setDirty()
+                return true
+            },
+            autoScaleNode: (uuid, radius) => {
+                const ok = autoScaleObjectToRadius(viewer, uuid, radius)
+                propsRef.current.onHierarchyUpdated?.(buildSceneHierarchy(viewer))
+                return ok
+            },
+            pivotAction: (uuid, action) => applyPivotAction(viewer, uuid, action),
+            setPickingOptions: (opts = {}) => selectionRef.current.syncOptions(viewer, opts),
+            setTransformGizmo: ({ enabled, mode, space, targetUuid }) => {
+                const tc = transformCtrlRef.current
+                if (!tc) return
+                if (mode) tc.setMode(mode)
+                if (space) tc.setSpace(space)
+                if (targetUuid) {
+                    const obj = findObjectByUuid(viewer, targetUuid)
+                    if (obj) tc.attach(obj, enabled !== false)
+                } else if (enabled !== undefined) {
+                    const sel = selectionRef.current.selectedMesh || modelRoot.children?.[0]
+                    if (enabled && sel) tc.attach(sel, true)
+                    else tc.setEnabled(false)
+                }
+            },
+            engraveSelected: async (uuid, textOpts) => {
+                const obj = (uuid && findObjectByUuid(viewer, uuid)) || selectionRef.current.discoverSceneMeshes(viewer.scene)?.metals?.[0]?.mesh
+                if (!obj) return false
+                return engraveTextOnMesh(viewer, obj, textOpts)
+            },
+            addCameraView: async (name) => {
+                const views = await addCurrentCameraView(viewer, name)
+                propsRef.current.onConfiguratorsDiscovered?.({ ...extractModelConfigurators(viewer), cameraViews: views })
+                return views
+            },
+            deleteCameraView: (v) => {
+                const views = deleteCameraView(viewer, v)
+                propsRef.current.onConfiguratorsDiscovered?.({ ...extractModelConfigurators(viewer), cameraViews: views })
+                return views
+            },
+            animateAllViews: async () => {
+                for (const v of viewer._cameraViews || []) {
+                    await animateToCameraPreset(viewer, v, 900)
+                }
+            },
+            getAnimations: () => getGltfAnimations(viewer),
+            controlAnimation: (action, payload) => controlGltfAnimation(viewer, action, payload),
+            listPlugins: () => listActivePlugins(viewer),
+            togglePlugin: (key, enabled) => togglePluginEnabled(viewer, key, enabled),
+            startTryonPhoto: async (customFile = null) => {
+                const root = modelRoot.children?.[0]
+                if (root && !tryonRef.current.savedModelPos) {
+                    tryonRef.current.savedModelPos = root.position.clone()
+                    tryonRef.current.savedModelRot = root.rotation.clone()
+                    tryonRef.current.savedModelScale = root.scale.clone()
+                }
+                tryonRef.current.active = true
+                if (customFile) {
+                    const { texture } = await loadImageFileAsTexture(customFile)
+                    tryonRef.current.tex?.dispose?.()
+                    tryonRef.current.tex = texture
+                } else {
+                    tryonRef.current.tex?.dispose?.()
+                    tryonRef.current.tex = createHandPlaceholderTexture()
+                }
+                updateSceneBackdrop(viewer, { bgType: 'texture', customTexture: tryonRef.current.tex, bgColor: '#eee9e2' })
+                updateGround(viewer, { enabled: false })
+                await animateToCameraPreset(viewer, { position: [0, 0.35, 3.6], distanceMultiplier: 1.5 }, 350)
+                viewer.setDirty()
+                return true
+            },
+            startTryonWebcam: async () => {
+                if (!navigator.mediaDevices?.getUserMedia) throw new Error('Webcam API unavailable in this browser')
+                const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } } })
+                const video = document.createElement('video')
+                video.srcObject = stream
+                video.playsInline = true
+                video.muted = true
+                await video.play()
+                const root = modelRoot.children?.[0]
+                if (root && !tryonRef.current.savedModelPos) {
+                    tryonRef.current.savedModelPos = root.position.clone()
+                    tryonRef.current.savedModelRot = root.rotation.clone()
+                    tryonRef.current.savedModelScale = root.scale.clone()
+                }
+                tryonRef.current.active = true
+                tryonRef.current.stream = stream
+                tryonRef.current.videoEl = video
+                tryonRef.current.tex?.dispose?.()
+                tryonRef.current.tex = createVideoTextureFromStream(video)
+                updateSceneBackdrop(viewer, { bgType: 'texture', customTexture: tryonRef.current.tex, bgColor: '#111111' })
+                updateGround(viewer, { enabled: false })
+                viewer.setDirty()
+                return true
+            },
+            updateTryonPlacement: ({ x = -0.18, y = 0.08, scale = 0.38, rotX = 15, rotY = -12, rotZ = 8 } = {}) => {
+                const root = modelRoot.children?.[0]
+                if (!root || !tryonRef.current.savedModelScale) return
+                const baseS = tryonRef.current.savedModelScale
+                root.position.set(Number(x), Number(y), 0)
+                root.rotation.set((Number(rotX) * Math.PI) / 180, (Number(rotY) * Math.PI) / 180, (Number(rotZ) * Math.PI) / 180)
+                root.scale.set(baseS.x * Number(scale), baseS.y * Number(scale), baseS.z * Number(scale))
+                root.updateMatrixWorld(true)
+                viewer.setDirty()
+            },
+            stopTryon: () => {
+                if (tryonRef.current.stream) {
+                    tryonRef.current.stream.getTracks().forEach((t) => t.stop())
+                    tryonRef.current.stream = null
+                }
+                tryonRef.current.videoEl = null
+                tryonRef.current.tex?.dispose?.()
+                tryonRef.current.tex = null
+                tryonRef.current.active = false
+                const root = modelRoot.children?.[0]
+                if (root && tryonRef.current.savedModelPos) {
+                    root.position.copy(tryonRef.current.savedModelPos)
+                    root.rotation.copy(tryonRef.current.savedModelRot)
+                    root.scale.copy(tryonRef.current.savedModelScale)
+                    root.updateMatrixWorld(true)
+                }
+                tryonRef.current.savedModelPos = null
+                tryonRef.current.savedModelRot = null
+                tryonRef.current.savedModelScale = null
+                const p = propsRef.current
+                updateSceneBackdrop(viewer, p.backdropConfig || { bgColor: p.bgColor || '#ffffff', bgType: 'solid' })
+                applyPostAndGround(viewer)
+                viewer.setDirty()
+            },
+            exportBatchSnapshots: async (viewsList, progressiveFrames = 24, extraOpts = {}) => {
+                const results = []
+                for (const v of viewsList) {
+                    await animateToCameraPreset(viewer, v, 280)
+                    const fn = `aurum-studio-3d-${v.id || 'view'}-${Date.now()}.png`
+                    await exportSnapshot(viewer, { filename: fn, progressiveFrames, mimeType: 'image/png', ...extraOpts })
+                    results.push(fn)
+                }
+                return results
+            },
         })
 
         ;(async () => {
-            try {
-                configureLocalDecoders()
-
-                viewer = new CoreViewerApp({
-                    canvas,
-                    isAntialiased: true,
-                    useRgbm: true,
-                })
-
-                await viewer.initialize({
-                    caching: true,
-                    ground: true,
-                    bloom: true,
-                    depthTonemap: true,
-                    enableDrop: false,
-                    importPopup: false,
-                    interactionPrompt: false,
-                    debug: false,
-                })
-
-                if (cancelled) {
-                    viewer.dispose()
-                    viewer = null
-                    return
-                }
-
-                // Disable FrameFade crossfades so interactive zoom, stage changes, and quality resizes never freeze stale tDiffuse2 frames behind OutlinePlugin
-                const frameFade = viewer.getPluginByType?.('FrameFade')
-                if (frameFade) {
-                    frameFade.isEditor = true
-                    frameFade.fadeOnActiveCameraChange = false
-                    frameFade.fadeOnMaterialUpdate = false
-                    frameFade.fadeOnSceneUpdate = false
-                    frameFade.enabled = false
-                    frameFade.stopTransition?.()
-                    frameFade.disable?.('aurum-editor')
-                }
-
-                // Register interaction, export & jewelry plugins in dependency order
-                await viewer.getOrAddPlugin(PickingPlugin)
-                await viewer.getOrAddPlugin(OutlinePlugin)
-                await viewer.getOrAddPlugin(GemRefractionPlugin)
-                await viewer.getOrAddPlugin(FileTransferPlugin)
-                await viewer.getOrAddPlugin(CanvasSnipperPlugin)
-                await viewer.getOrAddPlugin(RainbowDiamondPlugin)
-                if (MaterialConfiguratorPlugin) await viewer.getOrAddPlugin(MaterialConfiguratorPlugin)
-                if (SwitchNodePlugin) await viewer.getOrAddPlugin(SwitchNodePlugin)
-                if (GLTFAnimationPlugin) await viewer.getOrAddPlugin(GLTFAnimationPlugin)
-                if (Rhino3dmLoadPlugin) await viewer.getOrAddPlugin(Rhino3dmLoadPlugin)
-                if (AssetExporterPlugin) await viewer.getOrAddPlugin(AssetExporterPlugin)
-                if (CanvasRecorderPlugin) await viewer.getOrAddPlugin(CanvasRecorderPlugin)
-                if (SimpleTextPlugin) await viewer.getOrAddPlugin(SimpleTextPlugin)
-
-                // CRITICAL: Rebuild composer pipeline after adding OutlinePlugin & GemRefractionPlugin
-                // so the `outline` & `gemRefractionBuffer` passes register and clear their render targets
-                viewer.renderer?.refreshPipeline?.()
-                if (viewer.scene) {
-                    viewer.scene.fixedEnvMapDirection = true
-                    viewer.scene.addEventListener?.('activeCameraChange', () => enforceCameraNearFar(viewer))
-                }
-                enforceCameraNearFar(viewer)
-
-                if (cancelled) {
-                    viewer.dispose()
-                    viewer = null
-                    return
-                }
-
-            const dp = viewer.getPluginByType?.('Diamond')
-            if (dp) {
-                dp.forceSceneEnvMap = !propsRef.current.gemEnvPath
+            const isCancelled = () => cancelled
+            if (propsRef.current.envPath) {
+                await loadEnvironment(viewer, propsRef.current.envPath, isCancelled)
             }
-
-            applyGpuOptimizations(viewer, propsRef.current.pp?.progressiveFrames ?? 36, propsRef.current.qualityTier)
-
-            // Studio accent lights default to 0 (engine uses pure HDRI IBL + Ground ShadowBaker)
-            const keyInt = propsRef.current.lighting?.keyIntensity ?? 0
-            const keyLight = new DirectionalLight('#ffffff', keyInt)
-            keyLight.position.set(3.5, 6.0, 4.0)
-            keyLight.castShadow = false
-            keyLight.visible = keyInt > 0.001
-            keyLightRef.current = keyLight
-
-            const fillInt = propsRef.current.lighting?.fillIntensity ?? 0
-            const fillLight = new DirectionalLight('#e8f0ff', fillInt)
-            fillLight.position.set(-4.0, 2.5, -3.5)
-            fillLight.visible = fillInt > 0.001
-            fillLightRef.current = fillLight
-
-            const ambInt = propsRef.current.lighting?.ambientIntensity ?? 0
-            const ambientLight = new AmbientLight('#ffffff', ambInt)
-            ambientLight.visible = ambInt > 0.001
-            ambientLightRef.current = ambientLight
-
-            viewer.scene.add(keyLight)
-            viewer.scene.add(fillLight)
-            viewer.scene.add(ambientLight)
-
-            // Wire SelectionManager to PickingPlugin & OutlinePlugin
-            selectionRef.current.attachPlugins(viewer, (mesh) => {
-                if (!mesh) {
-                    transformCtrlRef.current?.attach?.(null, false)
-                    propsRef.current.onMeshSelected?.(null)
-                    return
-                }
-                const cat = selectionRef.current.getMeshCategory(mesh)
-                const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material
-                if (transformCtrlRef.current?.controls?.enabled) {
-                    transformCtrlRef.current.attach(mesh, true)
-                }
-                propsRef.current.onMeshSelected?.({
-                    uuid: mesh.uuid,
-                    name: mesh.name || 'Unnamed Part',
-                    category: cat,
-                    isDiamondMaterial: Boolean(mat?.isDiamondMaterial),
-                    materialName: mat?.name || '',
-                    matUuid: mat?.uuid || '',
-                    visible: mesh.visible !== false,
-                    castShadow: Boolean(mesh.castShadow),
-                    receiveShadow: Boolean(mesh.receiveShadow),
-                    frustumCulled: mesh.frustumCulled !== false,
-                    renderOrder: mesh.renderOrder || 0,
-                    position: mesh.position ? [mesh.position.x, mesh.position.y, mesh.position.z] : [0, 0, 0],
-                    rotation: mesh.rotation ? [mesh.rotation.x, mesh.rotation.y, mesh.rotation.z] : [0, 0, 0],
-                    scale: mesh.scale ? [mesh.scale.x, mesh.scale.y, mesh.scale.z] : [1, 1, 1],
-                    parentUuid: mesh.parent?.uuid || null,
-                })
-            }, propsRef.current.pickingOpts)
-
-            transformCtrlRef.current = setupTransformControls(viewer, (obj) => {
-                projectHotspotsNow(viewer, true)
-                propsRef.current.onTransformUpdated?.({
-                    uuid: obj.uuid,
-                    position: [obj.position.x, obj.position.y, obj.position.z],
-                    rotation: [obj.rotation.x, obj.rotation.y, obj.rotation.z],
-                    scale: [obj.scale.x, obj.scale.y, obj.scale.z],
-                })
-            })
-
-            viewer.addEventListener?.('postFrame', () => projectHotspotsNow(viewer))
-
-            // Wire real AssetImporter load progress for React LoadingScreen
-            importer = viewer.assetManager?.importer
-            if (importer) {
-                importer.addEventListener('onStart', onStart)
-                importer.addEventListener('onProgress', onProgress)
-                importer.addEventListener('onLoad', onLoad)
-                importer.addEventListener('onError', onError)
+            if (propsRef.current.gemEnvPath) {
+                await loadGemEnvironment(viewer, propsRef.current.gemEnvPath, isCancelled)
             }
-
-            // Configure OrbitControls3 via activeCamera.getControls() (not nonexistent viewer.controls!)
-            const controls = viewer.scene.activeCamera?.getControls?.()
-            if (controls) {
-                controls.enableDamping = true
-                controls.dampingFactor = 0.08
-                if (propsRef.current.embedMode && 'enableZoom' in controls) controls.enableZoom = false
-                controls.autoRotate = Boolean(propsRef.current.autoRotate)
-                controls.autoRotateSpeed = 1.6
-                let dragSettleTimer = null
-                let isInteracting = false
-                controls.addEventListener?.('start', () => {
-                    clearTimeout(dragSettleTimer)
-                    if (!isInteracting) {
-                        isInteracting = true
-                        // Never mutate displayCanvasScaling, toggle SSAO/SSR passes, or freeze ShadowBaker on orbit:
-                        // resizing targets causes black flashes/blur and freezing ShadowBaker locks shadows at jagged frame 1.
-                        const taaPlugin = viewer?.getPluginByType?.('TAA')
-                        if (taaPlugin?.enabled) taaPlugin.enabled = false
-                    }
-                })
-                controls.addEventListener?.('end', () => {
-                    clearTimeout(dragSettleTimer)
-                    dragSettleTimer = setTimeout(() => {
-                        if (!mountedRef.current || !viewer) return
-                        isInteracting = false
-                        const p = propsRef.current.pp || {}
-                        if (p.taa) {
-                            const taaPlugin = viewer.getPluginByType?.('TAA')
-                            if (taaPlugin && !taaPlugin.enabled) {
-                                taaPlugin.enabled = true
-                                taaPlugin.setDirty?.()
-                            }
-                        }
-                        enforceCameraNearFar(viewer)
-                        viewer.setDirty?.()
-                    }, 120)
-                })
-            }
-
-            // Set initial background color or vignette texture
-            updateSceneBackdrop(viewer, propsRef.current.backdropConfig || { bgColor: propsRef.current.bgColor || '#ffffff', bgType: 'solid' })
-
-            viewerRef.current = viewer
-            if (import.meta.env?.DEV && typeof window !== 'undefined' && !propsRef.current.embedMode) {
-                window.__aurumDevViewer = viewer
-            }
-
-            // Expose clean engine API to App.jsx
-            propsRef.current.onViewerReady?.({
-                viewer,
-                animateCameraView: (preset, durationMs) => animateToCameraPreset(viewer, preset, durationMs),
-                resetCamera: (durationMs) => resetCameraView(viewer, durationMs, propsRef.current.heroPosition),
-                fitScene: (durationMs = 550) => viewer.fitToView?.(viewer.scene.modelRoot, 1.5, durationMs),
-                setScrollOrbitPose: ({ azimuth = 0.42, polar = 1.05, distScale = 1.48, shiftX = 0, shiftY = 0 } = {}) => {
-                    const cam = viewer.scene?.activeCamera
-                    if (!cam || !viewer.scene?.modelRoot) return
-                    if (!scrollBoundsRef.current) {
-                        const bounds = viewer.scene.getModelBounds?.(false, true)
-                        const center = bounds ? bounds.getCenter(new Vector3()) : new Vector3(0, 0, 0)
-                        const size = bounds ? bounds.getSize(new Vector3()) : new Vector3(2, 2, 2)
-                        const maxDim = Math.max(size.x, size.y, size.z, 0.5)
-                        scrollBoundsRef.current = { center, maxDim }
-                    }
-                    const { center, maxDim } = scrollBoundsRef.current
-                    const fovRad = ((cam.cameraObject?.fov ?? 24) * Math.PI) / 180
-                    const cw = viewer.canvas?.clientWidth || 1280
-                    const ch = viewer.canvas?.clientHeight || 800
-                    const aspect = cw / Math.max(1, ch)
-                    const aspectMult = aspect < 0.9 ? Math.min(1.55, 1.02 / Math.max(0.62, aspect)) : 1.0
-                    const fitDist = (maxDim * 0.5 / Math.tan(fovRad * 0.5)) * distScale * aspectMult
-                    const clampedPolar = Math.max(0.16, Math.min(Math.PI * 0.48, polar))
-                    const sinP = Math.sin(clampedPolar)
-                    const rightX = Math.cos(azimuth)
-                    const rightZ = -Math.sin(azimuth)
-                    const tx = center.x - rightX * shiftX * maxDim
-                    const ty = center.y + shiftY * maxDim
-                    const tz = center.z - rightZ * shiftX * maxDim
-                    cam.position.set(
-                        tx + fitDist * sinP * Math.sin(azimuth),
-                        ty + fitDist * Math.cos(clampedPolar),
-                        tz + fitDist * sinP * Math.cos(azimuth)
-                    )
-                    cam.target.set(tx, ty, tz)
-                    cam.positionUpdated?.(false)
-                    cam.targetUpdated?.(false)
-                    cam.setDirty?.({ changeSource: 'scroll-orbit' })
-                    const ctrl = cam.getControls?.()
-                    if (ctrl?.update) ctrl.update()
-                    viewer.scene?.setDirty?.({ sceneUpdate: false })
-                    viewer.setDirty?.()
-                    projectHotspotsNow(viewer, false)
-                },
-                focusCameraView: (camView, durationMs = 700) => viewer.getPluginByType?.('CameraViews')?.animateToView(camView, durationMs),
-                focusMesh: (uuid) => focusMeshById(viewer, uuid),
-                exportSnapshot: (opts) => exportSnapshot(viewer, opts),
-                exportGlb: (opts) => exportSceneGlb(viewer, opts),
-                record360: (opts) => record360Turntable(viewer, opts),
-                exportVjson: () => viewer.assetManager?.exportViewerConfig?.(false),
-                importVjson: async (json) => {
-                    if (!viewer.assetManager?.importViewerConfig || !json) return false
-                    await viewer.assetManager.importViewerConfig(json)
-                    viewer.setDirty?.()
-                    return true
-                },
-                importLocalFile: async (file, customDropOpts) => {
-                    if (!file) return false
-                    const ext = (file.name.split('.').pop() || '').toLowerCase()
-                    if (['glb', 'gltf', '3dm', 'obj', 'fbx'].includes(ext)) {
-                        await loadModel(viewer, { path: file.name, file }, () => !mountedRef.current, customDropOpts)
-                        return 'model'
-                    }
-                    if (['hdr', 'exr'].includes(ext)) {
-                        const url = URL.createObjectURL(file)
-                        await loadEnvironment(viewer, url, () => !mountedRef.current, true)
-                        return 'env'
-                    }
-                    if (['png', 'jpg', 'jpeg', 'webp'].includes(ext)) {
-                        const { texture } = await loadImageFileAsTexture(file)
-                        updateSceneBackdrop(viewer, { bgType: 'texture', customTexture: texture, bgColor: '#ffffff' })
-                        return 'bg'
-                    }
-                    if (['json', 'vjson'].includes(ext)) {
-                        const text = await file.text()
-                        const json = JSON.parse(text)
-                        await viewer.assetManager?.importViewerConfig?.(json)
-                        viewer.setDirty?.()
-                        return 'vjson'
-                    }
-                    return false
-                },
-                loadCustomGemEnvFile: async (file) => {
-                    const url = URL.createObjectURL(file)
-                    await loadGemEnvironment(viewer, url, () => !mountedRef.current, true)
-                    return true
-                },
-                bakeGroundShadows: () => viewer.getPluginByType?.('Ground')?.bakeShadows?.(),
-                applyRainbow: (opts) => applyRainbowDiamonds(viewer, opts),
-                createDefaultConfigurator: async () => {
-                    const cfgs = await createDefaultMaterialConfigurator(viewer)
-                    if (cfgs) propsRef.current.onConfiguratorsDiscovered?.(cfgs)
-                    return cfgs
-                },
-                applyMaterialVariation: (variation, matUuid) => {
-                    const mc = viewer.getPluginByType?.('MaterialConfiguratorPlugin')
-                    if (!mc) return false
-                    const ok = mc.applyVariation(variation, matUuid)
-                    hasAuthoredMaterialsRef.current = true
-                    userTouchedRef.current = { gemColor: false, gemOptics: false, metal: false }
-                    propsRef.current.onConfiguratorsDiscovered?.(extractModelConfigurators(viewer))
-                    viewer.setDirty?.()
-                    return ok
-                },
-                selectSwitchNode: (variation, nodeId) => {
-                    const sn = viewer.getPluginByType?.('SwitchNodePlugin')
-                    if (!sn) return false
-                    sn.selectNode(variation, nodeId, true)
-                    propsRef.current.onConfiguratorsDiscovered?.(extractModelConfigurators(viewer))
-                    propsRef.current.onHierarchyUpdated?.(buildSceneHierarchy(viewer))
-                    return true
-                },
-                selectMeshById: (uuid) => {
-                    if (!uuid) {
-                        selectionRef.current.clearSelection()
-                        transformCtrlRef.current?.attach?.(null, false)
-                        return
-                    }
-                    const target = findObjectByUuid(viewer, uuid)
-                    selectionRef.current.selectMesh(target)
-                },
-                selectMeshesByIds: (uuids = []) => {
-                    const objs = (uuids || []).map((id) => findObjectByUuid(viewer, id)).filter(Boolean)
-                    selectionRef.current.selectMeshes(objs, false)
-                },
-                selectParent: (uuid) => {
-                    const obj = findObjectByUuid(viewer, uuid)
-                    if (!obj?.parent || obj.parent === viewer.scene.modelRoot) return null
-                    selectionRef.current.selectMesh(obj.parent)
-                    return obj.parent.uuid
-                },
-                reclassifyMesh: (uuid, category) => {
-                    if (!uuid) return
-                    selectionRef.current.setMeshCategory(uuid, category)
-                    if (category === 'gem') {
-                        ensureGemMaterials(viewer)
-                    }
-                    const discovered = selectionRef.current.discoverSceneMeshes(viewer.scene)
-                    propsRef.current.onSceneMeshesDiscovered?.(discovered)
-                    propsRef.current.onHierarchyUpdated?.(buildSceneHierarchy(viewer))
-                    refreshHotspots(viewer)
-                    applyAllMaterials(viewer, { forceAll: true, category: 'both' })
-                },
-                refreshHotspots: () => refreshHotspots(viewer),
-                updateNodeProps: (uuid, patch) => {
-                    const obj = updateNodeProperties(viewer, uuid, patch)
-                    propsRef.current.onHierarchyUpdated?.(buildSceneHierarchy(viewer))
-                    return Boolean(obj)
-                },
-                removeSelectedNode: (uuid) => {
-                    const obj = findObjectByUuid(viewer, uuid)
-                    if (!obj) return false
-                    obj.visible = false
-                    selectionRef.current.clearSelection()
-                    transformCtrlRef.current?.attach?.(null, false)
-                    propsRef.current.onSceneMeshesDiscovered?.(selectionRef.current.discoverSceneMeshes(viewer.scene))
-                    propsRef.current.onHierarchyUpdated?.(buildSceneHierarchy(viewer))
-                    viewer.setDirty?.()
-                    return true
-                },
-                autoScaleNode: (uuid, radius) => {
-                    const ok = autoScaleObjectToRadius(viewer, uuid, radius)
-                    propsRef.current.onHierarchyUpdated?.(buildSceneHierarchy(viewer))
-                    return ok
-                },
-                pivotAction: (uuid, action) => applyPivotAction(viewer, uuid, action),
-                setPickingOptions: (opts = {}) => {
-                    const pick = viewer.getPluginByType?.('Picking')
-                    if (!pick) return
-                    if (opts.enabled !== undefined) pick.enabled = Boolean(opts.enabled)
-                    if (opts.autoFocus !== undefined) pick.autoFocus = Boolean(opts.autoFocus)
-                    if (opts.multiSelectEnabled !== undefined) pick.multiSelectEnabled = Boolean(opts.multiSelectEnabled)
-                },
-                setTransformGizmo: ({ enabled, mode, space, targetUuid }) => {
-                    const tc = transformCtrlRef.current
-                    if (!tc) return
-                    if (mode) tc.setMode(mode)
-                    if (space) tc.setSpace(space)
-                    if (targetUuid) {
-                        const obj = findObjectByUuid(viewer, targetUuid)
-                        if (obj) tc.attach(obj, enabled !== false)
-                    } else if (enabled !== undefined) {
-                        const sel = selectionRef.current.selectedMesh || viewer.scene?.modelRoot?.children?.[0]
-                        if (enabled && sel) tc.attach(sel, true)
-                        else tc.setEnabled(false)
-                    }
-                },
-                engraveSelected: async (uuid, textOpts) => {
-                    const obj = (uuid && findObjectByUuid(viewer, uuid)) || selectionRef.current.discoverSceneMeshes(viewer.scene)?.metals?.[0]?.mesh
-                    if (!obj) return false
-                    return engraveTextOnMesh(viewer, obj, textOpts)
-                },
-                addCameraView: async (name) => {
-                    const views = await addCurrentCameraView(viewer, name)
-                    propsRef.current.onConfiguratorsDiscovered?.({ ...extractModelConfigurators(viewer), cameraViews: views })
-                    return views
-                },
-                deleteCameraView: (v) => {
-                    const views = deleteCameraView(viewer, v)
-                    propsRef.current.onConfiguratorsDiscovered?.({ ...extractModelConfigurators(viewer), cameraViews: views })
-                    return views
-                },
-                animateAllViews: () => viewer.getPluginByType?.('CameraViews')?.animateAllViews?.(),
-                getAnimations: () => getGltfAnimations(viewer),
-                controlAnimation: (action, payload) => controlGltfAnimation(viewer, action, payload),
-                listPlugins: () => listActivePlugins(viewer),
-                togglePlugin: (key, enabled) => togglePluginEnabled(viewer, key, enabled),
-                startTryonPhoto: async (customFile = null) => {
-                    const root = viewer.scene?.modelRoot?.children?.[0]
-                    if (root && !tryonRef.current.savedModelPos) {
-                        tryonRef.current.savedModelPos = root.position.clone()
-                        tryonRef.current.savedModelRot = root.rotation.clone()
-                        tryonRef.current.savedModelScale = root.scale.clone()
-                    }
-                    tryonRef.current.active = true
-                    if (customFile) {
-                        const { texture } = await loadImageFileAsTexture(customFile)
-                        tryonRef.current.tex?.dispose?.()
-                        tryonRef.current.tex = texture
-                    } else {
-                        tryonRef.current.tex?.dispose?.()
-                        tryonRef.current.tex = createHandPlaceholderTexture()
-                    }
-                    updateSceneBackdrop(viewer, { bgType: 'texture', customTexture: tryonRef.current.tex, bgColor: '#eee9e2' })
-                    updateGround(viewer, { enabled: false })
-                    await animateToCameraPreset(viewer, { position: [0, 0.35, 3.6], distanceMultiplier: 1.5 }, 350)
-                    viewer.setDirty?.()
-                    return true
-                },
-                startTryonWebcam: async () => {
-                    if (!navigator.mediaDevices?.getUserMedia) throw new Error('Webcam API unavailable in this browser')
-                    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } } })
-                    const video = document.createElement('video')
-                    video.srcObject = stream
-                    video.playsInline = true
-                    video.muted = true
-                    await video.play()
-                    const root = viewer.scene?.modelRoot?.children?.[0]
-                    if (root && !tryonRef.current.savedModelPos) {
-                        tryonRef.current.savedModelPos = root.position.clone()
-                        tryonRef.current.savedModelRot = root.rotation.clone()
-                        tryonRef.current.savedModelScale = root.scale.clone()
-                    }
-                    tryonRef.current.active = true
-                    tryonRef.current.stream = stream
-                    tryonRef.current.videoEl = video
-                    tryonRef.current.tex?.dispose?.()
-                    tryonRef.current.tex = createVideoTextureFromStream(video)
-                    updateSceneBackdrop(viewer, { bgType: 'texture', customTexture: tryonRef.current.tex, bgColor: '#111111' })
-                    updateGround(viewer, { enabled: false })
-                    viewer.setDirty?.()
-                    return true
-                },
-                updateTryonPlacement: ({ x = -0.18, y = 0.08, scale = 0.38, rotX = 15, rotY = -12, rotZ = 8 } = {}) => {
-                    const root = viewer.scene?.modelRoot?.children?.[0]
-                    if (!root || !tryonRef.current.savedModelScale) return
-                    const baseS = tryonRef.current.savedModelScale
-                    root.position.set(Number(x), Number(y), 0)
-                    root.rotation.set((Number(rotX) * Math.PI) / 180, (Number(rotY) * Math.PI) / 180, (Number(rotZ) * Math.PI) / 180)
-                    root.scale.set(baseS.x * Number(scale), baseS.y * Number(scale), baseS.z * Number(scale))
-                    root.updateMatrixWorld?.(true)
-                    viewer.setDirty?.()
-                },
-                stopTryon: () => {
-                    if (tryonRef.current.stream) {
-                        tryonRef.current.stream.getTracks().forEach((t) => t.stop())
-                        tryonRef.current.stream = null
-                    }
-                    tryonRef.current.videoEl = null
-                    tryonRef.current.tex?.dispose?.()
-                    tryonRef.current.tex = null
-                    tryonRef.current.active = false
-                    const root = viewer.scene?.modelRoot?.children?.[0]
-                    if (root && tryonRef.current.savedModelPos) {
-                        root.position.copy(tryonRef.current.savedModelPos)
-                        root.rotation.copy(tryonRef.current.savedModelRot)
-                        root.scale.copy(tryonRef.current.savedModelScale)
-                        root.updateMatrixWorld?.(true)
-                    }
-                    tryonRef.current.savedModelPos = null
-                    tryonRef.current.savedModelRot = null
-                    tryonRef.current.savedModelScale = null
-                    const p = propsRef.current
-                    updateSceneBackdrop(viewer, p.backdropConfig || { bgColor: p.bgColor || '#ffffff', bgType: 'solid' })
-                    applyPostAndGround(viewer)
-                    viewer.setDirty?.()
-                },
-                exportBatchSnapshots: async (viewsList, progressiveFrames = 24, extraOpts = {}) => {
-                    const results = []
-                    for (const v of viewsList) {
-                        await animateToCameraPreset(viewer, v, 280)
-                        const fn = `aurum-studio-3d-${v.id || 'view'}-${Date.now()}.png`
-                        await exportSnapshot(viewer, { filename: fn, progressiveFrames, mimeType: 'image/png', ...extraOpts })
-                        results.push(fn)
-                    }
-                    return results
-                },
-            })
-
-                // Initial environment + model load
-                const isCancelled = () => cancelled
-                if (propsRef.current.envPath) {
-                    await loadEnvironment(viewer, propsRef.current.envPath, isCancelled)
-                }
-                if (propsRef.current.gemEnvPath) {
-                    await loadGemEnvironment(viewer, propsRef.current.gemEnvPath, isCancelled)
-                }
-                if (propsRef.current.modelPath) {
-                    await loadModel(viewer, propsRef.current.modelPath, isCancelled)
-                }
-            } catch (err) {
-                console.error('[AurumStudio] Viewer initialization failed:', err)
-                if (!cancelled) {
-                    propsRef.current.onLoadProgress?.({ progress: 100, file: '', isReady: true })
-                }
+            if (propsRef.current.modelPath) {
+                await loadModel(viewer, propsRef.current.modelPath, isCancelled)
+            } else if (!isCancelled()) {
+                propsRef.current.onLoadProgress?.({ progress: 100, file: '', isReady: true })
             }
         })()
 
         return () => {
             cancelled = true
             mountedRef.current = false
-            if (importer) {
-                importer.removeEventListener('onStart', onStart)
-                importer.removeEventListener('onProgress', onProgress)
-                importer.removeEventListener('onLoad', onLoad)
-                importer.removeEventListener('onError', onError)
-            }
+            controls.removeEventListener('start', cancelCamAnim)
             if (tryonRef.current.stream) {
                 tryonRef.current.stream.getTracks().forEach((t) => t.stop())
             }
             transformCtrlRef.current?.dispose?.()
             selectionRef.current.dispose()
             shaderPipelineRef.current.dispose()
-            if (viewer) {
-                try {
-                    viewer.dispose()
-                } catch {
-                    // Safe teardown when scene contains shared/array materials during HMR
-                }
-            }
+            viewer.dispose()
             viewerRef.current = null
             currentModelRef.current = null
             currentEnvRef.current = null
             currentGemEnvRef.current = null
         }
-    }, [applyAllMaterials, applyPostAndGround, ensureGemMaterials, loadEnvironment, loadGemEnvironment, loadModel])
+    }, [applyAllMaterials, applyPostAndGround, ensureGemMaterials, loadEnvironment, loadGemEnvironment, loadModel, projectHotspotsNow, refreshHotspots])
 
-    // ─── 2. React to modelPath changes ──────────────────────────────────────────────────
     useEffect(() => {
         if (viewerRef.current && modelPath) {
             loadModel(viewerRef.current, modelPath)
         }
     }, [modelPath, loadModel])
 
-    // ─── 3. React to envPath & gemEnvPath changes ───────────────────────────────────────
     useEffect(() => {
         if (viewerRef.current && envPath) {
             loadEnvironment(viewerRef.current, envPath)
@@ -1558,22 +1641,19 @@ export default function AurumJewelEngine({
         }
     }, [gemEnvPath, loadGemEnvironment])
 
-    // ─── 4. React to background & autoRotate changes ────────────────────────────────────
     useEffect(() => {
         const viewer = viewerRef.current
         if (!viewer) return
         if (!tryonRef.current.active) {
             updateSceneBackdrop(viewer, backdropConfig || { bgColor: bgColor || '#ffffff', bgType: 'solid' })
         }
-        const controls = viewer.scene?.activeCamera?.getControls?.()
-        if (controls) {
-            controls.autoRotate = Boolean(autoRotate)
-            controls.autoRotateSpeed = 1.6
+        if (viewer.controls) {
+            viewer.controls.autoRotate = Boolean(autoRotate)
+            viewer.controls.autoRotateSpeed = 1.6
         }
-        viewer.setDirty?.()
+        viewer.setDirty()
     }, [bgColor, backdropConfig, autoRotate])
 
-    // ─── 5. React to light rig intensity / color changes ────────────────────────────────
     useEffect(() => {
         const viewer = viewerRef.current
         if (!viewer) return
@@ -1593,10 +1673,9 @@ export default function AurumJewelEngine({
             ambientLightRef.current.intensity = a
             ambientLightRef.current.visible = a > 0.001
         }
-        viewer.setDirty?.()
+        viewer.setDirty()
     }, [lighting])
 
-    // ─── 6. React to material / optical changes (strictly isolated by category) ──────────
     useEffect(() => {
         const nextSigs = computeMaterialPropSigs({
             gemColor,
@@ -1644,7 +1723,6 @@ export default function AurumJewelEngine({
         lighting,
     ])
 
-    // ─── 7. React to post-processing & ground studio changes ────────────────────────────
     useEffect(() => {
         if (viewerRef.current) {
             applyPostAndGround(viewerRef.current)
@@ -1657,7 +1735,6 @@ export default function AurumJewelEngine({
         }
     }, [showHotspots, projectHotspotsNow])
 
-    // ─── 8. React to explicit quality/resolution tier or significant viewport width change ─
     useEffect(() => {
         const viewer = viewerRef.current
         if (!viewer) return
@@ -1688,7 +1765,7 @@ export default function AurumJewelEngine({
                 timer = setTimeout(() => {
                     const viewer = viewerRef.current
                     if (!viewer) return
-                    viewer.resize?.()
+                    viewer.resize()
                     projectHotspotsNow(viewer, true)
                 }, 80)
             })

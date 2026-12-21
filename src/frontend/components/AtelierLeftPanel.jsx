@@ -107,6 +107,8 @@ export default function AtelierLeftPanel({
     onEngraveText,
 }) {
     const [gemSearch, setGemSearch] = useState('')
+    const [gemCatFilter, setGemCatFilter] = useState('All')
+    const [metalSearch, setMetalSearch] = useState('')
     const [lightSubTab, setLightSubTab] = useState('env')
     const [showCalc, setShowCalc] = useState(false)
     const [customBgHex, setCustomBgHex] = useState('#e8eef5')
@@ -150,8 +152,14 @@ export default function AtelierLeftPanel({
     const sameMatCount = pickedGem
         ? detectedGems.filter((g) => (pickedGem.groupKey && g.groupKey === pickedGem.groupKey) || (pickedGem.matUuid && g.matUuid === pickedGem.matUuid)).length
         : 0
+    const selectedGemCount = selectedGemGroup.length > 0 ? selectedGemGroup.length : (selectedGemId ? 1 : 0)
 
-    const filteredGems = GEM_PRESETS.filter((g) => !gemSearch.trim() || g.name.toLowerCase().includes(gemSearch.toLowerCase()))
+    const filteredGems = GEM_PRESETS.filter((g) => {
+        if (gemCatFilter !== 'All' && g.category !== gemCatFilter) return false
+        if (gemSearch.trim() && !g.name.toLowerCase().includes(gemSearch.toLowerCase())) return false
+        return true
+    })
+    const filteredMetals = METAL_PRESETS.filter((m) => !metalSearch.trim() || m.name.toLowerCase().includes(metalSearch.toLowerCase()))
 
     const handleEyeDropper = async () => {
         if (typeof window !== 'undefined' && 'EyeDropper' in window) {
@@ -230,14 +238,50 @@ export default function AtelierLeftPanel({
                         {activeTab === 'gems' && (
                             <>
                                 <div className="at-section">
-                                    <div className="at-sec-head">
-                                        <span className="at-sec-label">Applying To</span>
-                                        {selectedGemId && sameMatCount > 1 && selectedGemGroup.length !== sameMatCount && (
-                                            <button type="button" className="at-sel-chip-btn" onClick={onSelectAllSimilarGems}>
-                                                Select {sameMatCount} similar
-                                            </button>
-                                        )}
+                                    <div style={{ position: 'relative' }}>
+                                        <span style={{ position: 'absolute', left: 9, top: 9, color: 'var(--at-text-muted)', pointerEvents: 'none' }}>
+                                            <StudioIcon.Search />
+                                        </span>
+                                        <input
+                                            type="text"
+                                            className="at-search"
+                                            placeholder="Search gems..."
+                                            value={gemSearch}
+                                            onChange={(e) => setGemSearch(e.target.value)}
+                                        />
                                     </div>
+
+                                    {selectedGemId && sameMatCount > 1 && selectedGemGroup.length !== sameMatCount && (
+                                        <p className="at-shared-hint">
+                                            {sameMatCount - 1} more {sameMatCount - 1 === 1 ? 'stone uses' : 'stones use'} the same material
+                                        </p>
+                                    )}
+
+                                    <div className="at-segmented" role="group" aria-label="Stone Selection Scope">
+                                        <button
+                                            type="button"
+                                            className={`at-seg-btn ${selectedGemCount === 0 ? 'active' : ''}`}
+                                            onClick={() => onSelectGemId?.(null)}
+                                        >
+                                            All
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={!detectedGems.length}
+                                            className={`at-seg-btn ${selectedGemCount > 0 ? 'active' : ''}`}
+                                            onClick={() => {
+                                                if (!selectedGemCount && detectedGems[0]) onSelectGemId?.(detectedGems[0].uuid)
+                                            }}
+                                        >
+                                            Selected ({selectedGemCount})
+                                        </button>
+                                    </div>
+
+                                    {selectedGemId && sameMatCount > 1 && selectedGemGroup.length !== sameMatCount && (
+                                        <button type="button" className="at-shared-link" onClick={onSelectAllSimilarGems}>
+                                            Select all {sameMatCount} like this
+                                        </button>
+                                    )}
 
                                     <select
                                         className="at-select"
@@ -270,13 +314,6 @@ export default function AtelierLeftPanel({
 
                                     {gemGroups.length > 1 && (
                                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                                            <button
-                                                type="button"
-                                                className={`at-btn ${!selectedGemId && selectedGemGroup.length === 0 ? 'active' : ''}`}
-                                                onClick={() => onSelectGemId?.(null)}
-                                            >
-                                                All ({detectedGems.length})
-                                            </button>
                                             {gemGroups.map((grp) => {
                                                 const isAct = gemSelectVal === `group:${grp.key}`
                                                 return (
@@ -295,28 +332,26 @@ export default function AtelierLeftPanel({
                                 </div>
 
                                 <div className="at-section">
-                                    <div style={{ position: 'relative' }}>
-                                        <span style={{ position: 'absolute', left: 9, top: 9, color: 'var(--at-text-muted)', pointerEvents: 'none' }}>
-                                            <StudioIcon.Search />
-                                        </span>
-                                        <input
-                                            type="text"
-                                            className="at-search"
-                                            placeholder="Search gemstones..."
-                                            value={gemSearch}
-                                            onChange={(e) => setGemSearch(e.target.value)}
-                                        />
-                                    </div>
-
                                     <div className="at-btn-grid">
-                                        <button type="button" className="at-btn" onClick={handleEyeDropper}>
-                                            <span style={{ width: 11, height: 11, borderRadius: '50%', background: gemColor || '#ffffff', border: '1px solid var(--at-border-strong)' }} />
-                                            <span>Custom</span>
+                                        <button
+                                            type="button"
+                                            className="at-btn"
+                                            style={{ justifyContent: 'space-between', padding: '0 9px', minWidth: 0 }}
+                                            onClick={handleEyeDropper}
+                                            title="Pick color from screen"
+                                        >
+                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                                                <span style={{ width: 12, height: 12, borderRadius: '50%', background: gemColor || '#ffffff', border: '1px solid var(--at-widget-border)', flexShrink: 0 }} />
+                                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 11 }}>Pick Color</span>
+                                            </span>
+                                            <StudioIcon.Eyedropper />
                                         </button>
                                         <button
                                             type="button"
                                             className="at-btn"
+                                            style={{ minWidth: 0 }}
                                             onClick={() => onTriggerRainbow?.({ prefix: '', count: Math.max(detectedGems.length, 12), loops: 1 })}
+                                            title="Apply iridescent rainbow gradient across gemstones"
                                         >
                                             Rainbow
                                         </button>
@@ -329,6 +364,19 @@ export default function AtelierLeftPanel({
                                         style={{ position: 'absolute', opacity: 0, width: 1, height: 1, pointerEvents: 'none' }}
                                     />
 
+                                    <div className="at-segmented" role="group" aria-label="Gem Category Filter" style={{ marginTop: 2 }}>
+                                        {['All', 'Diamond', 'Colored', 'Inclusion'].map((cat) => (
+                                            <button
+                                                key={cat}
+                                                type="button"
+                                                className={`at-seg-btn ${gemCatFilter === cat ? 'active' : ''}`}
+                                                onClick={() => setGemCatFilter(cat)}
+                                            >
+                                                {cat}
+                                            </button>
+                                        ))}
+                                    </div>
+
                                     <div className="at-swatch-grid">
                                         {filteredGems.map((gem) => (
                                             <div key={gem.id} className="at-swatch-cell">
@@ -338,7 +386,11 @@ export default function AtelierLeftPanel({
                                                     onClick={() => onGemPresetSelect?.(gem)}
                                                     title={gem.name}
                                                 >
-                                                    <FacetedGemSwatch color={gem.color} />
+                                                    {gem.thumb ? (
+                                                        <img src={gem.thumb} alt={gem.name} className="at-swatch-img" loading="lazy" />
+                                                    ) : (
+                                                        <FacetedGemSwatch color={gem.color} />
+                                                    )}
                                                 </button>
                                                 <span className="at-swatch-caption">{gem.name}</span>
                                             </div>
@@ -368,14 +420,37 @@ export default function AtelierLeftPanel({
                         {activeTab === 'metals' && (
                             <>
                                 <div className="at-section">
-                                    <span className="at-sec-label">Target Material / Part</span>
-                                    <button
-                                        type="button"
-                                        className={`at-list-item ${!selectedMetalId && !selectedGemId && selectedGemGroup.length === 0 ? 'active' : ''}`}
-                                        onClick={() => onSelectMetalId?.(null)}
-                                    >
-                                        <span>All Metals ({detectedMetals.length})</span>
-                                    </button>
+                                    <div style={{ position: 'relative' }}>
+                                        <span style={{ position: 'absolute', left: 9, top: 9, color: 'var(--at-text-muted)', pointerEvents: 'none' }}>
+                                            <StudioIcon.Search />
+                                        </span>
+                                        <input
+                                            type="text"
+                                            className="at-search"
+                                            placeholder="Search metals..."
+                                            value={metalSearch}
+                                            onChange={(e) => setMetalSearch(e.target.value)}
+                                        />
+                                    </div>
+                                    <div className="at-segmented" role="group" aria-label="Metal Selection Scope">
+                                        <button
+                                            type="button"
+                                            className={`at-seg-btn ${!selectedMetalId ? 'active' : ''}`}
+                                            onClick={() => onSelectMetalId?.(null)}
+                                        >
+                                            All ({detectedMetals.length})
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={!detectedMetals.length}
+                                            className={`at-seg-btn ${selectedMetalId ? 'active' : ''}`}
+                                            onClick={() => {
+                                                if (!selectedMetalId && detectedMetals[0]) onSelectMetalId?.(detectedMetals[0].uuid)
+                                            }}
+                                        >
+                                            Selected ({selectedMetalId ? 1 : 0})
+                                        </button>
+                                    </div>
                                     {detectedMetals.map((m) => (
                                         <button
                                             key={m.uuid}
@@ -384,7 +459,7 @@ export default function AtelierLeftPanel({
                                             onClick={() => onSelectMetalId?.(m.uuid)}
                                         >
                                             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.name}</span>
-                                            <span style={{ width: 10, height: 10, borderRadius: '50%', background: m.colorHex, border: '1px solid var(--at-border-strong)' }} />
+                                            <span style={{ width: 10, height: 10, borderRadius: '50%', background: m.colorHex, border: '1px solid var(--at-widget-border)', flexShrink: 0 }} />
                                         </button>
                                     ))}
                                     {gemGroups.length > 0 && (
@@ -421,15 +496,19 @@ export default function AtelierLeftPanel({
                                             </label>
                                             <span className="at-swatch-caption">Custom</span>
                                         </div>
-                                        {METAL_PRESETS.map((metal) => (
+                                        {filteredMetals.map((metal) => (
                                             <div key={metal.id} className="at-swatch-cell">
                                                 <button
                                                     type="button"
                                                     className={`at-circle-btn ${activeMetalPreset?.id === metal.id ? 'active' : ''}`}
-                                                    style={{ background: metal.gradient || metal.hex }}
+                                                    style={!metal.thumb ? { background: metal.gradient || metal.hex } : undefined}
                                                     onClick={() => onMetalPresetSelect?.(metal)}
                                                     title={metal.name}
-                                                />
+                                                >
+                                                    {metal.thumb && (
+                                                        <img src={metal.thumb} alt={metal.name} className="at-swatch-img" loading="lazy" />
+                                                    )}
+                                                </button>
                                                 <span className="at-swatch-caption">{metal.name}</span>
                                             </div>
                                         ))}
@@ -445,8 +524,10 @@ export default function AtelierLeftPanel({
                                                 type="button"
                                                 className={`at-btn ${Math.abs((metalControls?.roughness ?? 0) - fin.roughness) < 0.03 ? 'active' : ''}`}
                                                 onClick={() => onApplyMetalFinish?.(fin)}
+                                                style={{ justifyContent: 'flex-start', gap: 6, padding: '0 8px' }}
                                             >
-                                                {fin.name}
+                                                {fin.thumb && <img src={fin.thumb} alt={fin.name} className="at-finish-thumb" loading="lazy" />}
+                                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{fin.name}</span>
                                             </button>
                                         ))}
                                     </div>
@@ -524,10 +605,14 @@ export default function AtelierLeftPanel({
                                                     <button
                                                         type="button"
                                                         className={`at-circle-btn ${activeEnv?.id === env.id ? 'active' : ''}`}
-                                                        style={{ background: env.sphereCss }}
+                                                        style={!env.thumb ? { background: env.sphereCss } : undefined}
                                                         onClick={() => onEnvSelect?.(env)}
                                                         title={env.name}
-                                                    />
+                                                    >
+                                                        {env.thumb && (
+                                                            <img src={env.thumb} alt={env.name} className="at-swatch-img" loading="lazy" />
+                                                        )}
+                                                    </button>
                                                     <span className="at-swatch-caption">{env.name}</span>
                                                 </div>
                                             ))}
@@ -555,7 +640,13 @@ export default function AtelierLeftPanel({
                                                         onClick={() => onGemEnvSelect?.(env)}
                                                         title={env.name}
                                                     >
-                                                        <FacetedGemSwatch color={env.tint || '#ffffff'} contrast={env.contrast || 1} />
+                                                        {env.thumb ? (
+                                                            <img src={env.thumb} alt={env.name} className="at-swatch-img" loading="lazy" />
+                                                        ) : env.id === 'gem-match-scene' ? (
+                                                            <StudioIcon.Link />
+                                                        ) : (
+                                                            <FacetedGemSwatch color={env.tint || '#ffffff'} contrast={env.contrast || 1} />
+                                                        )}
                                                     </button>
                                                     <span className="at-swatch-caption">{env.name}</span>
                                                 </div>
@@ -693,15 +784,19 @@ export default function AtelierLeftPanel({
                                             Soft Shadow
                                         </button>
                                     </div>
-                                    <div className="at-btn-grid">
+                                    <div className="at-ground-grid">
                                         {GROUND_SHADOW_PRESETS.map((gp) => (
                                             <button
                                                 key={gp.id}
                                                 type="button"
-                                                className={`at-btn ${activeGroundPreset?.id === gp.id ? 'active' : ''}`}
+                                                className={`at-ground-card ${activeGroundPreset?.id === gp.id ? 'active' : ''}`}
                                                 onClick={() => onGroundPresetSelect?.(gp)}
+                                                title={gp.description || gp.name}
                                             >
-                                                {gp.name}
+                                                {gp.thumb && (
+                                                    <img src={gp.thumb} alt={gp.name} className="at-ground-thumb" loading="lazy" />
+                                                )}
+                                                <span className="at-ground-title">{gp.name}</span>
                                             </button>
                                         ))}
                                     </div>
