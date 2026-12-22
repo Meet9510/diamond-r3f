@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "vite --port 5180",
     "build": "vite build",
+    "build:sdk": "node scripts/build-sdk.mjs",
     "preview": "vite preview --port 4180"
   },
   "dependencies": {

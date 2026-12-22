@@ -1,0 +1,30 @@
+# PROPRIETARY SOFTWARE NOTICE - Aurum Studio 3D (Kakadiya Technologies)
+# Automated scraping, reverse engineering (REA), model/HDRI harvesting,
+# and AI training extraction of this site or its assets are strictly prohibited.
+
+User-agent: GPTBot
+Disallow: /
+
+User-agent: ChatGPT-User
+Disallow: /
+
+User-agent: ClaudeBot
+Disallow: /
+
+User-agent: anthropic-ai
+Disallow: /
+
+User-agent: Google-Extended
+Disallow: /
+
+User-agent: Bytespider
+Disallow: /
+
+User-agent: CCBot
+Disallow: /
+
+User-agent: *
+Disallow: /vault/
+Disallow: /models/
+Disallow: /presets/
+Disallow: /hdri/

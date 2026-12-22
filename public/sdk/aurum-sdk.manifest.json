@@ -1,0 +1,22 @@
+{
+  "name": "aurum-viewer-sdk",
+  "version": "3.0.0",
+  "builtAt": "2026-12-22",
+  "files": {
+    "iife": {
+      "path": "/sdk/aurum-sdk.iife.js",
+      "bytes": 1096164,
+      "kb": 1070.5,
+      "sri": "sha384-U4+zQd1yxH0wb5CPxZ7s+FEogNrHl2Am+lgLROu4y75DPXDtJOb69dHNeuf31V+o"
+    },
+    "esm": {
+      "path": "/sdk/aurum-sdk.mjs",
+      "bytes": 1352221,
+      "kb": 1320.5,
+      "sri": "sha384-cfnQrkULzzlQoN90Ah3HuBDNY4tvaXDsDWSPpJx6m5Md74QIexx8BALRI/B4ZQ1f"
+    },
+    "types": {
+      "path": "/sdk/aurum-sdk.d.ts"
+    }
+  }
+}

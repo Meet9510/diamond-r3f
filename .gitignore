@@ -8,3 +8,11 @@ node_modules/
 .DS_Store
 _research/
 *.log
+
+# Local-only Sandbox & Backups (excluded from GitHub production pushes)
+sandbox.html
+src/sandbox/
+public/sandbox-presets/
+public/sandbox-thumbs/
+public/thumbs-backup/
+scripts/generate-sandbox-hdris.mjs

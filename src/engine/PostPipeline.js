@@ -520,7 +520,7 @@ export class PostPipeline {
     this.camera = camera;
 
     this.state = {
-      tonemap: { enabled: true, mode: 4, exposure: 1.0, contrast: 1.1, saturation: 1.0, tonemapBackground: false },
+      tonemap: { enabled: true, mode: 4, exposure: 1.0, contrast: 1.0, saturation: 1.0, tonemapBackground: true },
       bloom: { enabled: true, threshold: 2.0, softThreshold: 0.5, intensity: 0.2, radius: 0.6 },
       ssao: { enabled: true, intensity: 0.25, radius: 1.0, bias: 0.001 },
       ssr: { enabled: true, intensity: 1.0, power: 1.1, stepCount: 16 },

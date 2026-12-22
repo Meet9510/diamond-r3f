@@ -14,28 +14,29 @@ export class StudioGround {
     this.config = {
       visible: true,
       size: 26,
-      yOffset: 0.018,
+      yOffset: 0.002,
       bakedShadows: true,
       groundReflection: false,
       physicalReflections: false,
       tonemapGround: true,
       limitCameraAboveGround: false,
-      groundMapMode: 'alphaMap', // 'aoMap' | 'map' | 'alphaMap'
+      groundMapMode: 'aoMap', // 'aoMap' | 'map' | 'alphaMap'
       groundBlendMode: 'infinity', // 'infinity' | 'pool' | 'plane'
       alphaVignette: true,
-      maxFrameNumber: 96,
+      autoFrustumSize: true,
+      maxFrameNumber: 120,
       smoothShadow: true,
-      direction: new THREE.Vector3(-0.45, 1.0, 0.40).normalize(),
-      spread: 0.32,
-      focus: 0.65,
+      direction: new THREE.Vector3(0.22, 0.96, 0.22).normalize(),
+      spread: 0.68,
+      focus: 0.72,
       distanceScale: 20,
-      frustumSize: 9.5,
+      frustumSize: 6.5,
       shadowRadius: 8,
-      shadowIntensity: 0.62,
-      softContactShadow: false,
+      shadowIntensity: 0.78,
+      softContactShadow: true,
       floorMatte: 0,
       stageTint: '#111827',
-      color: '#0f172a',
+      color: '#ffffff',
       roughness: 1.0,
       metalness: 0.0,
       reflectivity: 0.5,
@@ -45,6 +46,8 @@ export class StudioGround {
 
     this.frameNumber = 0;
     this.modelMinY = -1;
+    this.modelCenter = new THREE.Vector3(0, 0, 0);
+    this.modelExtent = new THREE.Vector3(2.2, 2.2, 2.2);
     this.draggingTransform = false;
 
     const rtOpts = {
@@ -262,14 +265,36 @@ export class StudioGround {
           float shadowRaw = sampleShadowFiltered(vUv);
           float shadow = (uBakedShadows == 1 && uHasBake == 1) ? shadowRaw : 1.0;
 
+          vec2 pWorld = (vUv - vec2(0.5)) * max(4.0, uGroundSize);
+          float wDist = length(pWorld);
+
+          // Rounded XY studio cyclorama feathering (matches WebGi alphaVignetteAxis: 'xy')
+          vec2 dXY = abs(vUv - vec2(0.5)) * 2.0;
+          float edgeX = smoothstep(0.42, 0.96, dXY.x);
+          float edgeY = smoothstep(0.42, 0.94, dXY.y);
+          float vigXY = clamp(1.0 - max(edgeX, edgeY), 0.0, 1.0);
+          float vigRad = pow(clamp(1.0 - smoothstep(0.36, 0.97, length(dXY) * 0.80), 0.0, 1.0), 1.35);
+          float cycloramaMask = pow(mix(vigXY, min(vigXY, vigRad), 0.35), 1.25);
+
           vec3 baseCol = uColor;
           float alpha = uOpacity;
 
           if (uGroundMapMode == 0 && uGroundReflection == 0) {
-            float ao = mix(1.0, shadow, clamp(uAoIntensity, 0.0, 2.0));
-            baseCol *= ao;
+            // Flagship luminous jewelry tabletop (HDR studio key lift + crisp dark contact shadow)
+            float surfaceLum = dot(uColor, vec3(0.299, 0.587, 0.114));
+            if (surfaceLum > 0.65) {
+              float centerGlow = clamp(1.0 - smoothstep(0.0, 0.95, length(dXY)), 0.0, 1.0);
+              baseCol = uColor * (1.24 + 0.24 * centerGlow);
+            }
+            float occ = clamp((1.0 - shadow) * clamp(uAoIntensity * 1.22, 0.0, 1.4), 0.0, 0.96);
+            float deepContact = smoothstep(0.34, 0.03, shadow);
+            occ = clamp(occ + deepContact * clamp(uAoIntensity * 0.28, 0.0, 0.35), 0.0, 0.988);
+            baseCol *= (1.0 - occ);
           } else if (uGroundReflection == 0) {
-            float occ = clamp((1.0 - shadow) * uAoIntensity, 0.0, 1.0);
+            float shadowCurve = mix(shadow, pow(shadow, 1.15), 0.55);
+            float occ = clamp((1.0 - shadowCurve) * uAoIntensity, 0.0, 1.0);
+            float deepContact = smoothstep(0.30, 0.02, shadow);
+            occ = clamp(occ + deepContact * 0.16 * uAoIntensity, 0.0, 0.96);
             alpha *= occ;
           } else {
             alpha = 0.0;
@@ -284,25 +309,24 @@ export class StudioGround {
             alpha = max(alpha, refCol.a * reflWeight);
           }
 
-          vec2 pWorld = (vUv - vec2(0.5)) * max(4.0, uGroundSize);
-          float wDist = length(pWorld);
-
           if (uSoftContact == 1 && uBlendMode < 2) {
-            float contactPool = pow(clamp(1.0 - smoothstep(0.0, 1.45, wDist), 0.0, 1.0), 3.1);
-            float contactAlpha = contactPool * 0.34;
-            float refKeep = clamp(alpha * 1.4, 0.0, 1.0);
-            baseCol = mix(baseCol, vec3(0.015, 0.02, 0.035), contactPool * 0.78 * (1.0 - refKeep * 0.55));
+            float contactRadius = uGroundMapMode == 0 ? 0.82 : 1.15;
+            float contactPool = pow(clamp(1.0 - smoothstep(0.0, contactRadius, wDist), 0.0, 1.0), 3.6);
+            float contactAlpha = contactPool * (uGroundMapMode == 0 ? 0.22 : 0.28);
+            float refKeep = clamp(alpha * 1.35, 0.0, 1.0);
+            baseCol = mix(baseCol, vec3(0.015, 0.018, 0.024), contactPool * (uGroundMapMode == 0 ? 0.48 : 0.72) * (1.0 - refKeep * 0.5));
             alpha = max(alpha, contactAlpha);
           }
 
           if (uAlphaVignette == 1) {
-            float webgiVig = pow(clamp(1.0 - 2.0 * (clamp(2.0 * length(vec2(0.5) - vUv), 0.0, 1.0) - 0.5), 0.0, 1.0), 1.5);
             if (uBlendMode == 0) {
-              float infFade = pow(clamp(1.0 - smoothstep(2.4, 9.6, wDist), 0.0, 1.0), 1.85);
-              alpha *= min(infFade, mix(1.0, webgiVig, 0.35));
+              float infFade = uGroundMapMode == 0
+                ? cycloramaMask
+                : pow(clamp(1.0 - smoothstep(2.4, 9.6, wDist), 0.0, 1.0), 1.85);
+              alpha *= infFade;
             } else if (uBlendMode == 1) {
               float poolFade = pow(clamp(1.0 - smoothstep(1.35, 3.55, wDist), 0.0, 1.0), 1.75);
-              alpha *= min(poolFade, webgiVig);
+              alpha *= min(poolFade, cycloramaMask);
             }
           } else if (uBlendMode == 0) {
             alpha *= pow(clamp(1.0 - smoothstep(2.4, 9.6, wDist), 0.0, 1.0), 1.85);
@@ -362,11 +386,26 @@ export class StudioGround {
     this.groundMat.uniforms.uGroundSize.value = Math.max(4, Number(size) || 26);
   }
 
-  setYPosition(modelMinY) {
+  setYPosition(modelMinY, bounds = null) {
     this.modelMinY = modelMinY;
-    const y = modelMinY - Math.max(0.015, Math.abs(this.config.yOffset || 0.018));
+    const y = modelMinY - Math.max(0.002, Math.abs(this.config.yOffset ?? 0.002));
     this.mesh.position.y = y;
     this.bakerMesh.position.y = y;
+    if (bounds && !bounds.isEmpty()) {
+      bounds.getCenter(this.modelCenter);
+      bounds.getSize(this.modelExtent);
+      if (this.config.autoFrustumSize) {
+        const horizSpan = Math.max(this.modelExtent.x, this.modelExtent.z, 1.2);
+        const autoFs = Math.max(
+          4.0,
+          Math.min(13.5, horizSpan * (1.75 + (this.config.spread ?? 0.32) * 1.1) + this.modelExtent.y * 0.45)
+        );
+        if (Math.abs((this.config.frustumSize || 6.5) - autoFs) > 0.12) {
+          this.config.frustumSize = autoFs;
+          this.setShadowFrustum(autoFs);
+        }
+      }
+    }
   }
 
   setReflectorResolution(size = 512) {
@@ -449,8 +488,14 @@ export class StudioGround {
         .normalize();
 
       this.bakerLight.position.copy(jitterDir).multiplyScalar(dist);
-      this.bakerLight.position.y += this.modelMinY + 1.0;
-      this.bakerLight.target.position.set(0, this.modelMinY + 0.5, 0);
+      this.bakerLight.position.x += this.modelCenter.x;
+      this.bakerLight.position.y += this.modelMinY + Math.max(0.35, this.modelExtent.y * 0.38);
+      this.bakerLight.position.z += this.modelCenter.z;
+      this.bakerLight.target.position.set(
+        this.modelCenter.x,
+        this.modelMinY + Math.max(0.25, this.modelExtent.y * 0.30),
+        this.modelCenter.z
+      );
       this.bakerLight.target.updateMatrixWorld();
       this.bakerLight.updateMatrixWorld();
 
@@ -478,7 +523,7 @@ export class StudioGround {
       this.bakerMat.uniforms.uShadowMap.value = this.shadowDepthRT.texture;
       this.bakerMat.uniforms.tLastShadow.value = srcRT.texture;
       this.bakerMat.uniforms.uOpacity.value = Math.max(1 / maxF, 1 / this.frameNumber);
-      this.bakerMat.uniforms.uRadius.value = Math.max(0.5, (this.config.shadowRadius || 8) * 0.25);
+      this.bakerMat.uniforms.uRadius.value = Math.max(0.5, (this.config.shadowRadius || 8) * 0.14);
 
       this.bakerMesh.updateMatrixWorld();
       this.renderer.setRenderTarget(dstRT);

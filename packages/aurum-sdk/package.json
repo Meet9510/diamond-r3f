@@ -1,0 +1,18 @@
+{
+  "name": "aurum-viewer-sdk",
+  "version": "3.0.0",
+  "description": "Aurum Studio 3D Hardened WebGL Jewelry Viewer SDK v3.0 — Pure Three.js Optical Dispersion, Origin-Locked Mounting, HMAC Session Verification & Sealed Scene Runtime.",
+  "author": "Kakadiya Technologies",
+  "license": "PROPRIETARY",
+  "type": "module",
+  "main": "./dist/aurum-sdk.iife.js",
+  "module": "./dist/aurum-sdk.mjs",
+  "types": "./types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "import": "./dist/aurum-sdk.mjs",
+      "default": "./dist/aurum-sdk.iife.js"
+    }
+  }
+}

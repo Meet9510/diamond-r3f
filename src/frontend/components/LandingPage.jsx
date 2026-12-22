@@ -7,9 +7,49 @@ import { FacetedGemSwatch, StudioIcon } from './StudioIcons'
 import {
     BACKGROUND_SWATCHES,
     GEM_PRESETS,
+    GROUND_SHADOW_PRESETS,
     METAL_PRESETS,
+    SCENE_PRESETS,
 } from '../presets/presets'
+import { getDeviceQualityProfile } from '../../engine/qualityProfiles'
+import sdkManifest from '../presets/sdkManifest.json'
 import '../styles/landing.css'
+
+const STUDIO_DEFAULT_SCENE = SCENE_PRESETS[0]
+const STUDIO_DEFAULT_GROUND =
+    GROUND_SHADOW_PRESETS.find((g) => g.id === STUDIO_DEFAULT_SCENE.groundPresetId) || GROUND_SHADOW_PRESETS[0]
+
+function buildLandingGemOptical(gem, isMobile = false) {
+    const rawBounces = gem?.bounces ?? 6
+    return {
+        ior: gem?.ior ?? 2.4,
+        dispersion: Math.min(0.1, gem?.dispersion ?? 0.004),
+        bounces: isMobile ? Math.min(4, rawBounces) : rawBounces,
+        transmission: gem?.transmission ?? 0.0,
+        absorption: gem?.absorption ?? 1.0,
+        reflectivity: gem?.reflectivity ?? gem?.crownStrength ?? 0.46,
+        gammaFactor: gem?.gammaFactor ?? gem?.gamma ?? 1.09,
+        squashFactor: gem?.squashFactor ?? 0.98,
+        geometryFactor: gem?.geometryFactor ?? 0.5,
+        boostR: gem?.boostR ?? 2.0,
+        boostG: gem?.boostG ?? 2.0,
+        boostB: gem?.boostB ?? 2.0,
+        sparkleBoost: gem?.sparkleBoost ?? 1.0,
+        envMapIntensity: gem?.envMapIntensity ?? 1.5,
+        separateEnvMapIntensity: true,
+        envMapRotationOffset: 0.0,
+        envMapIndex: 0,
+        diamondOrientedEnvMap: 0,
+        inclusionsEnabled: Boolean(gem?.inclusionsEnabled),
+        inclusionBlur: gem?.inclusionBlur ?? 0.12,
+        inclusionRoughness: gem?.inclusionRoughness ?? 0.08,
+        inclusionSurfaceScale: gem?.inclusionSurfaceScale ?? 1.87,
+        inclusionBumpScale: gem?.inclusionBumpScale ?? 0.01,
+        inclusionScale: gem?.inclusionScale ?? 1.96,
+        inclusionNormalScale: gem?.inclusionNormalScale ?? 0.5,
+        variableBlur: gem?.variableBlur ?? 0.18,
+    }
+}
 
 const AurumJewelEngine = lazy(() => import('../../engine/AurumJewelEngine'))
 
@@ -29,7 +69,7 @@ const SHOWCASE_MODELS = [
 
 const SHOWCASE_STAGES = ['bg-white', 'bg-travertine', 'bg-pearl-grad', 'bg-teal-spotlight']
 const SHOWCASE_METAL_IDS = ['yellow-gold', 'rose-gold', 'platinum', 'white-gold']
-const SHOWCASE_GEM_IDS = ['diamond-white', 'fancy-pink', 'sapphire', 'ruby', 'emerald', 'champagne']
+const SHOWCASE_GEM_IDS = ['diamond-d-colorless', 'fancy-pink', 'sapphire', 'ruby', 'emerald', 'champagne']
 
 // 3 flattering crown-forward camera stages driven smoothly by scroll
 const CAMERA_KEYFRAMES = [
@@ -40,7 +80,7 @@ const CAMERA_KEYFRAMES = [
 
 // Whole-jewelry everyday color transitions paired automatically per scroll stage
 const SCROLL_STAGE_THEMES = [
-    { label: '18K Yellow Gold', metalId: 'yellow-gold', gemId: 'diamond-white' },
+    { label: '18K Yellow Gold', metalId: 'yellow-gold', gemId: 'diamond-d-colorless' },
     { label: '18K Rose Edition', metalId: 'rose-gold', gemId: 'fancy-pink' },
     { label: 'Platinum Royale', metalId: 'platinum', gemId: 'sapphire' },
 ]
@@ -53,7 +93,7 @@ const CURATED_COLLECTIONS = [
         creator: '18K Yellow Gold & PT950 · Clear Diamond',
         tag: 'Classic Bridal',
         image: '/images/gallery-solitaire-travertine.png',
-        gemId: 'diamond-white',
+        gemId: 'diamond-d-colorless',
         metalId: 'yellow-gold',
         bgSwatchId: 'bg-travertine',
         layout: 'wide',
@@ -89,7 +129,7 @@ const CURATED_COLLECTIONS = [
         creator: 'Platinum PT950 · Petrol Teal Stage',
         tag: 'Architectural Cut',
         image: '/images/gallery-cathedral-diamond.png',
-        gemId: 'diamond-white',
+        gemId: 'diamond-d-colorless',
         metalId: 'platinum',
         bgSwatchId: 'bg-teal-spotlight',
         layout: 'wide',
@@ -113,7 +153,7 @@ const CURATED_COLLECTIONS = [
         creator: '18K Yellow Gold · High-Fire Optics',
         tag: 'Noir Showcase',
         image: '/images/gallery-solitaire-obsidian.png',
-        gemId: 'diamond-white',
+        gemId: 'diamond-d-colorless',
         metalId: 'yellow-gold',
         bgSwatchId: 'bg-gold-obsidian',
         layout: 'standard',
@@ -131,15 +171,66 @@ const DEPTH_PANELS = [
         id: 'crown',
         image: '/images/gallery-cathedral-diamond.png',
         kicker: 'Diamond Optics',
-        title: 'Physical Dispersion & Brilliance',
+        title: 'Physical Dispersion & Watermarked Exports',
     },
     {
         id: 'craft',
-        image: '/images/gallery-solitaire-travertine.png',
+        image: '/images/gallery-cluster-rose.png',
         kicker: 'Atelier Finishing',
-        title: 'Soft Studio Lighting & Metals',
+        title: 'Planar Reflections & Isolated Alloys',
     },
 ]
+
+const PLATFORM_SERVICES = [
+    {
+        num: '01 · Studio Configurator',
+        title: 'Real-Time WebGL Jewelry Studio',
+        desc: 'Interactive alloy switching (18K Gold, Rose, Platinum, Black Rhodium), isolated solitaire & pavé stone selection, custom engraving, and AR hand try-on.',
+        image: '/images/gallery-cathedral-diamond.png',
+        cta: 'Open Live Studio',
+        action: 'studio',
+    },
+    {
+        num: '02 · Viewer SDK v3.0',
+        title: 'Closed Shadow DOM Embed SDK',
+        desc: 'Drop-in IIFE, ESM & <aurum-viewer> runtime with WeakMap scene isolation, frozen prototypes & zero user-token setup friction.',
+        image: '/images/gallery-solitaire-obsidian.png',
+        cta: 'Open SDK Docs',
+        action: 'viewer-intro',
+    },
+    {
+        num: '03 · Watermarked Imagery',
+        title: 'Optical Exports & 360° Turntables',
+        desc: 'Dual-EXR illumination, HDR Bloom star glints, infinity contact shadows, 4-angle batch capture & automated contrast-aware Aurum watermarking.',
+        image: '/images/gallery-cathedral-emerald.png',
+        cta: 'Browse Sculptures',
+        action: 'collections',
+    },
+    {
+        num: '04 · CAD & Release Pipeline',
+        title: 'Native .3DM / .GLB & v1–v3 Engine',
+        desc: 'Client-side Rhino .3DM, Draco .GLB, .OBJ & .FBX ingestion with automatic scaling, hierarchy trees, and documented v1 → v3 engine evolution.',
+        image: '/images/gallery-solitaire-travertine.png',
+        cta: 'View v1 → v3 Changelog',
+        action: 'viewer-changelog',
+    },
+]
+
+const SDK_HERO_SNIPPET = `<script src="${sdkManifest.files.iife.path}"
+        integrity="${sdkManifest.files.iife.sri}"
+        crossorigin="anonymous"></script>
+<script>
+  const viewer = new aurumViewer.Viewer('#stage', {
+    modelUrl: '/models/solitaire_halo.glb',
+    metalPreset: 'yellow-gold',
+    gemPreset: 'diamond-d-colorless',
+    bgColor: '#ffffff',
+  }, {
+    showLogo: true,
+    showCard: true,
+    autoRotate: true,
+  });
+</script>`
 
 const DIFF_PILLARS = [
     {
@@ -171,6 +262,10 @@ const FAQS = [
     {
         q: 'How does the branded watermark export setting work?',
         a: 'Enable "Use Watermark in Images" in the Export panel or Inspector Config tab and pick from ribbon or crest variants. All exported PNG snapshots composite cleanly in the corner.',
+    },
+    {
+        q: 'How does Aurum SDK v3.0 protect embedded models without requiring user tokens?',
+        a: 'Developers embed directly via aurumViewer.Viewer or loadModelById without any auth token. Internally, the SDK seals Three.js Scene/Renderer/Mesh objects inside private module WeakMaps inside a closed Shadow DOM, freezes Viewer.prototype against bypasses, and strips debug symbols.',
     },
     {
         q: 'How is high FPS maintained on mobile devices?',
@@ -262,7 +357,7 @@ function actFromProgress(p) {
     return 2
 }
 
-export function LandingPage({ isDragging: parentDragging = false, onLaunchStudio }) {
+export function LandingPage({ isDragging: parentDragging = false, onLaunchStudio, onOpenSdk }) {
     const fileInputRef = useRef(null)
     const theaterRef = useRef(null)
     const theaterBoxRef = useRef(null)
@@ -286,11 +381,11 @@ export function LandingPage({ isDragging: parentDragging = false, onLaunchStudio
     const [dropActive, setDropActive] = useState(false)
     const [activeAct, setActiveAct] = useState(0)
 
-    // Everyday fine jewelry start: crisp 18K Yellow Gold + Clear High-Fire White Diamond
+    // Everyday fine jewelry start: 18K Yellow Gold + Studio D-Colorless High-Fire Diamond
     const [theaterReady, setTheaterReady] = useState(false)
     const [modelId, setModelId] = useState('solitaire_halo.glb')
     const [metalId, setMetalId] = useState('yellow-gold')
-    const [gemId, setGemId] = useState('diamond-white')
+    const [gemId, setGemId] = useState('diamond-d-colorless')
     const [stageId, setStageId] = useState('bg-white')
     const [showHotspots, setShowHotspots] = useState(true)
     const [hotspots, setHotspots] = useState([])
@@ -333,44 +428,64 @@ export function LandingPage({ isDragging: parentDragging = false, onLaunchStudio
         []
     )
 
+    const theaterQualityTier = isMobileView ? 'medium' : 'ultra'
     const isAlabasterStage = stageId === 'bg-white'
     const theaterPp = useMemo(() => {
         const g = activeBg.ground || {}
+        const prof = getDeviceQualityProfile(theaterQualityTier)
         return {
             taa: false,
             progressive: true,
-            progressiveFrames: isMobileView ? 6 : 14,
+            progressiveFrames: prof.maxProgressiveFrames,
+            tonemap: true,
             toneMapping: 'aces',
-            exposure: 1.0,
-            saturation: 1.04,
+            exposure: STUDIO_DEFAULT_SCENE.exposure ?? 1.0,
+            saturation: 1.0,
             contrast: 1.0,
-            bloom: false,
-            ssao: false,
-            ssr: false,
+            tonemapBackground: !isAlabasterStage,
+            bloom: true,
+            bloomIntensity: STUDIO_DEFAULT_SCENE.bloomIntensity ?? 0.2,
+            bloomThreshold: 2.0,
+            bloomSoftThreshold: 0.5,
+            bloomRadius: 0.6,
+            bloomPower: 1.0,
+            bloomIterations: prof.bloomIterations,
+            ssao: prof.ssaoAllowed,
+            ssaoIntensity: 0.25,
+            ssaoRadius: 1.0,
+            ssaoBias: 0.001,
+            ssr: prof.ssrAllowed,
+            ssrIntensity: 1.0,
+            ssrPower: 1.1,
+            ssrTolerance: 0.5,
             ssBevel: false,
             ssContactShadows: false,
             dof: false,
-            groundEnabled: g.enabled ?? true,
+            groundEnabled: g.enabled ?? STUDIO_DEFAULT_GROUND.enabled,
             bakedShadows: true,
             autoBakeShadows: true,
             groundReflection: false,
             physicalReflections: false,
             groundTransparent: true,
             groundBlendMode: 'infinity',
-            autoFrustumSize: false,
-            shadowFrustumSize: 22,
-            groundSize: g.groundSize ?? 26,
-            groundYOffset: g.groundYOffset ?? 0.018,
-            groundColor: '#2C2623',
-            groundRoughness: 0.92,
+            autoFrustumSize: true,
+            shadowFrustumSize: STUDIO_DEFAULT_GROUND.shadowFrustumSize ?? 6.5,
+            groundSize: g.groundSize ?? STUDIO_DEFAULT_GROUND.size ?? 12,
+            groundYOffset: 0.002,
+            groundColor: isAlabasterStage ? '#2C2623' : (g.groundColor ?? STUDIO_DEFAULT_GROUND.color ?? '#ffffff'),
+            groundRoughness: 1.0,
             groundMetalness: 0.0,
             groundOpacity: 1.0,
-            groundMapMode: 'alphaMap',
-            shadowSpread: 0.48,
-            shadowFocus: 0.76,
-            shadowIntensity: 0.28,
+            groundMapMode: isAlabasterStage ? 'alphaMap' : (g.groundMapMode ?? 'alphaMap'),
+            smoothShadow: true,
+            shadowSpread: isAlabasterStage ? 0.58 : (g.shadowSpread ?? STUDIO_DEFAULT_GROUND.shadowSpread ?? 0.68),
+            shadowFocus: STUDIO_DEFAULT_GROUND.shadowFocus ?? 0.72,
+            shadowAngle: STUDIO_DEFAULT_GROUND.shadowAngle,
+            shadowDirection: STUDIO_DEFAULT_GROUND.shadowDirection,
+            shadowIntensity: isAlabasterStage ? 0.56 : (g.shadowIntensity ?? STUDIO_DEFAULT_GROUND.shadowIntensity ?? 0.78),
+            softContactShadow: true,
         }
-    }, [activeBg, isMobileView])
+    }, [activeBg, isAlabasterStage, theaterQualityTier])
 
     const theaterBackdrop = useMemo(() => ({
         bgType: activeBg.bgType || 'solid',
@@ -384,28 +499,33 @@ export function LandingPage({ isDragging: parentDragging = false, onLaunchStudio
     }), [activeBg, isAlabasterStage])
 
     const theaterMetalControls = useMemo(() => ({
-        metalness: activeMetal.metalness,
-        roughness: activeMetal.roughness,
-        clearcoat: activeMetal.clearcoat || 0,
-        reflectivity: activeMetal.reflectivity || 0.56,
+        metalness: activeMetal.metalness ?? 1.0,
+        roughness: activeMetal.roughness ?? 0.0,
+        clearcoat: activeMetal.clearcoat ?? 0.0,
+        clearcoatRoughness: activeMetal.clearcoatRoughness ?? 0.08,
+        ior: 1.5,
+        reflectivity: activeMetal.reflectivity ?? 0.55,
+        envIntensity: activeMetal.envIntensity ?? 1.0,
         anisotropyEnabled: false,
         thinFilmEnabled: false,
         clearcoatTintEnabled: false,
     }), [activeMetal])
 
-    const theaterAdvanced = useMemo(() => ({
-        ior: activeGem.ior ?? 2.417,
-        dispersion: activeGem.dispersion ?? 0.016,
-        absorption: activeGem.absorption ?? 1.0,
-        gamma: activeGem.gamma ?? 1.0,
-        boostR: activeGem.boostR ?? 1.0,
-        boostG: activeGem.boostG ?? 1.0,
-        boostB: activeGem.boostB ?? 1.0,
-        sparkleBoost: activeGem.sparkleBoost ?? 1.0,
-        bounces: isMobileView ? Math.min(3, activeGem.bounces ?? 4) : Math.min(4, activeGem.bounces ?? 5),
-        crownStrength: activeGem.crownStrength ?? 0.55,
-        colorCorrection: false,
-    }), [activeGem, isMobileView])
+    const theaterLighting = useMemo(() => ({
+        envIntensity: STUDIO_DEFAULT_SCENE.intensity ?? 1.0,
+        envRotation: 0.0,
+        gemEnvRotation: 0.0,
+        cameraFov: 25,
+        keyIntensity: 0,
+        keyColor: '#ffffff',
+        fillIntensity: 0,
+        ambientIntensity: 0,
+    }), [])
+
+    const theaterAdvanced = useMemo(
+        () => buildLandingGemOptical(activeGem, isMobileView),
+        [activeGem, isMobileView]
+    )
 
     useEffect(() => {
         const el = theaterBoxRef.current
@@ -558,21 +678,12 @@ export function LandingPage({ isDragging: parentDragging = false, onLaunchStudio
             ...prev,
             [uuid]: {
                 type: 'gem',
+                gemPresetId: swatch.id,
                 gemColor: swatch.color,
-                optical: {
-                    ior: swatch.ior ?? 2.417,
-                    dispersion: swatch.dispersion ?? 0.016,
-                    absorption: swatch.absorption ?? 1.0,
-                    gamma: swatch.gamma ?? 1.0,
-                    boostR: swatch.boostR ?? 1.0,
-                    boostG: swatch.boostG ?? 1.0,
-                    boostB: swatch.boostB ?? 1.0,
-                    sparkleBoost: swatch.sparkleBoost ?? 1.0,
-                    bounces: swatch.bounces ?? 5,
-                },
+                optical: buildLandingGemOptical(swatch, isMobileView),
             },
         }))
-    }, [])
+    }, [isMobileView])
 
     const handleTheaterViewerReady = useCallback((api) => {
         theaterApiRef.current = api
@@ -627,8 +738,8 @@ export function LandingPage({ isDragging: parentDragging = false, onLaunchStudio
 
     const handleLaunchCurrent = useCallback(() => {
         onLaunchStudio?.({
-            modelId,
-            metalPreset: activeMetal,
+            model: modelId,
+            metal: activeMetal,
             metalColor: activeMetal.hex,
             gem: activeGem,
             gemColor: activeGem.color,
@@ -640,8 +751,8 @@ export function LandingPage({ isDragging: parentDragging = false, onLaunchStudio
         const metal = METAL_PRESETS.find((m) => m.id === item.metalId) || METAL_PRESETS[1]
         const gem = GEM_PRESETS.find((g) => g.id === item.gemId) || GEM_PRESETS[0]
         onLaunchStudio?.({
-            modelId: item.modelId,
-            metalPreset: metal,
+            model: item.modelId,
+            metal,
             metalColor: metal.hex,
             gem,
             gemColor: gem.color,
@@ -703,10 +814,10 @@ export function LandingPage({ isDragging: parentDragging = false, onLaunchStudio
 
                     <div className="ak-nav-links">
                         <button type="button" onClick={() => jumpToAct(0)}>Interactive 3D</button>
+                        <button type="button" onClick={() => scrollToSection('services')}>Services</button>
                         <button type="button" onClick={() => scrollToSection('how-we-differ')}>CAD vs Render</button>
-                        <button type="button" onClick={() => scrollToSection('craft')}>Presentation</button>
                         <button type="button" onClick={() => scrollToSection('collections')}>Collections</button>
-                        <button type="button" onClick={() => scrollToSection('workspace')}>Workspace</button>
+                        <button type="button" onClick={() => onOpenSdk?.('home')}>Docs &amp; SDK</button>
                         <button type="button" onClick={() => scrollToSection('faq')}>FAQ</button>
                     </div>
 
@@ -740,10 +851,10 @@ export function LandingPage({ isDragging: parentDragging = false, onLaunchStudio
                 {mobileMenuOpen && (
                     <div className="ak-mobile-drawer">
                         <button type="button" onClick={() => scrollToSection('showcase')}>Interactive 3D Ring</button>
+                        <button type="button" onClick={() => scrollToSection('services')}>Platform Services</button>
                         <button type="button" onClick={() => scrollToSection('how-we-differ')}>CAD vs Render Comparison</button>
-                        <button type="button" onClick={() => scrollToSection('craft')}>Atelier Craftsmanship</button>
                         <button type="button" onClick={() => scrollToSection('collections')}>Collections</button>
-                        <button type="button" onClick={() => scrollToSection('workspace')}>Studio Workspace</button>
+                        <button type="button" onClick={() => { setMobileMenuOpen(false); onOpenSdk?.('home') }}>Documentation &amp; SDK</button>
                         <button type="button" onClick={() => scrollToSection('faq')}>FAQ</button>
                         <button type="button" onClick={() => { setMobileMenuOpen(false); fileInputRef.current?.click() }}>Import CAD File</button>
                     </div>
@@ -781,8 +892,8 @@ export function LandingPage({ isDragging: parentDragging = false, onLaunchStudio
                                     embedMode
                                     modelPath={activeModel.path}
                                     heroPosition={activeModel.heroPosition}
-                                    envPath="/presets/environment/env-metal-gem-1.hdr"
-                                    gemEnvPath="/presets/environment/env-gem-2.hdr"
+                                    envPath={STUDIO_DEFAULT_SCENE.hdr}
+                                    gemEnvPath={STUDIO_DEFAULT_SCENE.gemHdr}
                                     bgColor={theaterBackdrop.bgColor}
                                     backdropConfig={theaterBackdrop}
                                     autoRotate={activeAct === 2 && !userOrbitedAct4Ref.current}
@@ -795,9 +906,10 @@ export function LandingPage({ isDragging: parentDragging = false, onLaunchStudio
                                     meshConfig={meshConfig}
                                     showHotspots={!isMobileView && showHotspots && activeAct === 2}
                                     advanced={theaterAdvanced}
-                                    lighting={{ envIntensity: 1.08, gemEnvIntensity: 1.25, keyIntensity: 0, fillIntensity: 0, ambientIntensity: 0 }}
+                                    lighting={theaterLighting}
                                     pp={theaterPp}
-                                    qualityTier={isMobileView ? 'low' : 'medium'}
+                                    qualityTier={theaterQualityTier}
+                                    scenePreset={STUDIO_DEFAULT_SCENE}
                                     pickingOpts={{ enabled: !isMobileView && activeAct === 2, autoFocus: false, multiSelectEnabled: false }}
                                     onViewerReady={handleTheaterViewerReady}
                                     onLoadProgress={(st) => {
@@ -823,7 +935,10 @@ export function LandingPage({ isDragging: parentDragging = false, onLaunchStudio
                     {/* Desktop Hotspots (Stage 3 Interactive Orbit) */}
                     {!isMobileView && showHotspots && activeAct === 2 && hotspots.length > 0 && (
                         <div className="ak-theater-hotspots">
-                            {hotspots.slice(0, 2).map((hs) => {
+                            {[
+                                hotspots.find((h) => h.kind === 'gem'),
+                                hotspots.find((h) => h.kind === 'metal'),
+                            ].filter(Boolean).map((hs) => {
                                 const isOpen = openPinId === hs.id
                                 const cached = hotspotLatestRef.current[hs.id]
                                 const flipLeft = (cached?.x ?? 500) > (window.innerWidth * 0.65)
@@ -988,6 +1103,49 @@ export function LandingPage({ isDragging: parentDragging = false, onLaunchStudio
                 </div>
             </section>
 
+            {/* ══ PLATFORM SERVICES SUITE ══ */}
+            <section id="services" className="ak-section">
+                <div className="ak-container">
+                    <div className="ak-sec-top">
+                        <div>
+                            <span className="ak-eyebrow">End-to-End 3D Jewelry Infrastructure</span>
+                            <h2 className="ak-sec-heading">
+                                Built as a Production Jewelry Service
+                            </h2>
+                        </div>
+                        <p className="ak-sec-sub">
+                            From interactive bespoke ring configuration and hardened e-commerce SDK embeds to batch watermarked renders—every workflow runs natively in the browser.
+                        </p>
+                    </div>
+
+                    <div className="ak-services-grid">
+                        {PLATFORM_SERVICES.map((svc) => (
+                            <article key={svc.num} className="ak-service-card">
+                                <div className="ak-service-media">
+                                    <img src={svc.image} alt={svc.title} loading="lazy" />
+                                </div>
+                                <div className="ak-service-body">
+                                    <span className="ak-service-num">{svc.num}</span>
+                                    <h3>{svc.title}</h3>
+                                    <p>{svc.desc}</p>
+                                    <button
+                                        type="button"
+                                        className="ak-service-link"
+                                        onClick={() => {
+                                            if (svc.action === 'studio') handleLaunchCurrent()
+                                            else if (svc.action === 'collections') scrollToSection('collections')
+                                            else onOpenSdk?.(svc.action)
+                                        }}
+                                    >
+                                        {svc.cta} <span aria-hidden="true">→</span>
+                                    </button>
+                                </div>
+                            </article>
+                        ))}
+                    </div>
+                </div>
+            </section>
+
             {/* ══ HOW AURUM STUDIO 3D DIFFERS — REAL SCROLL-REACTIVE CAD TO RENDER WIPE ══ */}
             <section id="how-we-differ" className="ak-section-alt">
                 <div className="ak-container">
@@ -1119,6 +1277,85 @@ export function LandingPage({ isDragging: parentDragging = false, onLaunchStudio
                 </div>
             </section>
 
+            {/* ══ DEVELOPER SDK v3.0 & VISUAL EVOLUTION STRIP ══ */}
+            <section id="sdk-showcase" className="ak-section">
+                <div className="ak-container">
+                    <div className="ak-sec-top">
+                        <div>
+                            <span className="ak-eyebrow">Developer SDK &amp; Documentation</span>
+                            <h2 className="ak-sec-heading">
+                                Aurum Viewer SDK &amp; Three-Version Evolution
+                            </h2>
+                        </div>
+                        <p className="ak-sec-sub">
+                            Embed our pure Three.js engine with closed Shadow DOM &amp; WeakMap sealing—no token configuration required—and explore release notes from v1.0 through v3.0.
+                        </p>
+                    </div>
+
+                    <div className="ak-sdk-split">
+                        <div className="ak-sdk-terminal">
+                            <div className="ak-sdk-term-bar">
+                                <span>aurum-sdk.iife.js · v{sdkManifest.version} · Closed Shadow DOM</span>
+                                <button
+                                    type="button"
+                                    className="ak-btn-gold"
+                                    style={{ height: 32, padding: '0 14px', fontSize: 12 }}
+                                    onClick={() => onOpenSdk?.('viewer-intro')}
+                                >
+                                    Viewer Docs →
+                                </button>
+                            </div>
+                            <pre className="ak-sdk-term-pre"><code>{SDK_HERO_SNIPPET}</code></pre>
+                        </div>
+
+                        <div className="ak-lineage-card">
+                            <div>
+                                <span className="ak-eyebrow" style={{ marginBottom: 6 }}>Visual Progression</span>
+                                <h3 style={{ margin: '0 0 6px', fontSize: 20, fontWeight: 800, letterSpacing: '-0.02em' }}>
+                                    v1.0 → v2.0 → v3.0 Optical Evolution
+                                </h3>
+                                <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.6, color: 'var(--ak-slate)' }}>
+                                    Compare our earliest R3F WebGL ring renders (v1.0) against our Showroom Atelier (v2.0) and our Pure Three.js EXR, Crystal Inclusions &amp; Watermarked Studio engine (v3.0).
+                                </p>
+                            </div>
+
+                            <div className="ak-lineage-grid">
+                                <div className="ak-lineage-tile">
+                                    <img src="/images/versions/v1/v1-ring-4.jpg" alt="Aurum v1.0" loading="lazy" />
+                                    <div>
+                                        <strong>v1.0 Prototype</strong>
+                                        <span>Early R3F gold &amp; stones</span>
+                                    </div>
+                                </div>
+                                <div className="ak-lineage-tile">
+                                    <img src="/images/versions/v2/v2-emerald.png" alt="Aurum v2.0" loading="lazy" />
+                                    <div>
+                                        <strong>v2.0 Showroom</strong>
+                                        <span>Legacy @aurum core</span>
+                                    </div>
+                                </div>
+                                <div className="ak-lineage-tile">
+                                    <img src="/images/versions/v3/v3-cathedral-emerald.png" alt="Aurum v3.0" loading="lazy" />
+                                    <div>
+                                        <strong>v3.0 Pure Three.js</strong>
+                                        <span>Inclusions + EXR + Watermark</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                                <button type="button" className="ak-btn-primary" onClick={() => onOpenSdk?.('viewer-changelog')}>
+                                    View All v1–v3 Images &amp; Changelog →
+                                </button>
+                                <button type="button" className="ak-btn-outline" onClick={() => onOpenSdk?.('viewer-api')}>
+                                    Viewer API Reference
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
             {/* ══ WORKSPACE SHOWCASE (Clean single preview without watermark boxes) ══ */}
             <section id="workspace" className="ak-section">
                 <div className="ak-container">
@@ -1199,8 +1436,9 @@ export function LandingPage({ isDragging: parentDragging = false, onLaunchStudio
                             <div>
                                 <h4>Platform</h4>
                                 <button type="button" onClick={handleLaunchCurrent}>Aurum Studio Workspace</button>
-                                <button type="button" onClick={() => scrollToSection('how-we-differ')}>CAD vs Render</button>
-                                <button type="button" onClick={() => scrollToSection('craft')}>Presentation Craft</button>
+                                <button type="button" onClick={() => onOpenSdk?.('home')}>Documentation Hub</button>
+                                <button type="button" onClick={() => onOpenSdk?.('viewer-intro')}>Viewer SDK Guide</button>
+                                <button type="button" onClick={() => onOpenSdk?.('viewer-changelog')}>Updates (v1 → v2 → v3)</button>
                                 <button type="button" onClick={() => scrollToSection('collections')}>Jewelry Collection</button>
                                 <button type="button" onClick={() => fileInputRef.current?.click()}>Import .3DM / .GLB</button>
                             </div>

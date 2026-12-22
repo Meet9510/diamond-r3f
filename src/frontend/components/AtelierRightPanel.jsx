@@ -369,6 +369,7 @@ export default function AtelierRightPanel({
                                     </select>
                                 </div>
                                 <CheckRow label="Tonemap Enabled" checked={pp.tonemap} onChange={(v) => setPP('tonemap', v)} />
+                                <CheckRow label="Tonemap Background" checked={Boolean(pp.tonemapBackground)} onChange={(v) => setPP('tonemapBackground', v)} />
                                 <SliderRow label="Exposure" value={pp.exposure} min={0.2} max={3} step={0.02} onChange={(v) => setPP('exposure', v)} />
                                 <SliderRow label="Saturation" value={pp.saturation} min={0} max={2} step={0.02} onChange={(v) => setPP('saturation', v)} />
                                 <SliderRow label="Contrast" value={pp.contrast} min={0.5} max={2} step={0.02} onChange={(v) => setPP('contrast', v)} />

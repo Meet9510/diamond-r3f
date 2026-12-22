@@ -63,6 +63,90 @@ export function enforceCameraNearFar(viewer, { near = 0.08, far = 180 } = {}) {
         dirty = true
     }
     if (dirty) cam.updateProjectionMatrix()
+    const bounds = viewer?.scene?.getModelBounds?.()
+    if (viewer?.controls && bounds && !bounds.isEmpty()) {
+        const size = bounds.getSize(new Vector3())
+        const radius = Math.max(size.length() * 0.5, 0.25)
+        viewer.controls.minDistance = Math.max(0.55, radius * 0.58)
+        viewer.controls.maxDistance = Math.max(18.0, radius * 14.0)
+    }
+}
+
+export function attachSmoothZoom(controls, camera, domElement, onDirty = null) {
+    if (!controls || !camera || !domElement) {
+        return { step: () => false, cancel: () => {}, dispose: () => {} }
+    }
+    controls.enableDamping = true
+    controls.dampingFactor = 0.08
+    controls.zoomSpeed = 0.9
+    controls.rotateSpeed = 0.85
+    controls.panSpeed = 0.85
+
+    let targetDist = null
+    const dirVec = new Vector3()
+
+    const onWheel = (event) => {
+        if (!controls.enabled || !controls.enableZoom) return
+        event.preventDefault()
+        event.stopImmediatePropagation()
+
+        let delta = Number(event.deltaY) || 0
+        if (event.deltaMode === 1) delta *= 18
+        else if (event.deltaMode === 2) delta *= 120
+        delta = Math.max(-220, Math.min(220, delta))
+        if (Math.abs(delta) < 0.01) return
+
+        const minDist = Math.max(0.45, controls.minDistance || 0.65)
+        const maxDist = Math.max(minDist + 2, Number.isFinite(controls.maxDistance) ? controls.maxDistance : 24)
+        const curDist = Math.max(minDist, camera.position.distanceTo(controls.target))
+        const anchor = targetDist !== null ? targetDist : curDist
+        const sens = (event.ctrlKey ? 0.0038 : 0.00145) * (controls.zoomSpeed || 1.0)
+        const ratio = Math.exp(delta * sens)
+        targetDist = Math.max(minDist, Math.min(maxDist, anchor * ratio))
+        onDirty?.()
+    }
+
+    const onTouchStart = () => {
+        targetDist = null
+    }
+
+    domElement.addEventListener('wheel', onWheel, { passive: false, capture: true })
+    domElement.addEventListener('touchstart', onTouchStart, { passive: true })
+
+    return {
+        step(dt = 0.016) {
+            if (targetDist === null) return false
+            const curDist = camera.position.distanceTo(controls.target)
+            if (curDist < 1e-5) {
+                targetDist = null
+                return false
+            }
+            const minDist = Math.max(0.45, controls.minDistance || 0.65)
+            const maxDist = Math.max(minDist + 2, Number.isFinite(controls.maxDistance) ? controls.maxDistance : 24)
+            const clampedTarget = Math.max(minDist, Math.min(maxDist, targetDist))
+            const safeDt = Math.min(0.05, Math.max(0.002, Number(dt) || 0.016))
+            const alpha = 1 - Math.exp(-13.5 * safeDt)
+            const nextDist = Math.exp(Math.log(curDist) + (Math.log(clampedTarget) - Math.log(curDist)) * alpha)
+
+            dirVec.copy(camera.position).sub(controls.target)
+            if (dirVec.lengthSq() < 1e-8) dirVec.set(0, 0, 1)
+            dirVec.normalize()
+            camera.position.copy(controls.target).addScaledVector(dirVec, nextDist)
+
+            if (Math.abs(clampedTarget - nextDist) <= Math.max(0.0004, clampedTarget * 0.0004)) {
+                camera.position.copy(controls.target).addScaledVector(dirVec, clampedTarget)
+                targetDist = null
+            }
+            return true
+        },
+        cancel() {
+            targetDist = null
+        },
+        dispose() {
+            domElement.removeEventListener('wheel', onWheel, { capture: true })
+            domElement.removeEventListener('touchstart', onTouchStart)
+        },
+    }
 }
 
 export function applyGpuOptimizations(viewer, maxFrames = null, qualityTier = null) {
@@ -199,6 +283,7 @@ export function updateGround(viewer, opts = {}) {
     if (opts.groundBlendMode !== undefined) cfg.groundBlendMode = opts.groundBlendMode
     if (opts.groundMapMode !== undefined) cfg.groundMapMode = opts.groundMapMode
     if (opts.alphaVignette !== undefined) cfg.alphaVignette = Boolean(opts.alphaVignette)
+    if (opts.autoFrustumSize !== undefined) cfg.autoFrustumSize = Boolean(opts.autoFrustumSize)
     if (opts.color !== undefined) cfg.color = opts.color
     if (opts.roughness !== undefined) cfg.roughness = Number(opts.roughness)
     if (opts.metalness !== undefined) cfg.metalness = Number(opts.metalness)
@@ -225,20 +310,20 @@ export function updateGround(viewer, opts = {}) {
         bakeChanged = true
     }
 
-    const nextYOffset = Math.max(0.015, Math.abs(Number(opts.yOffset ?? cfg.yOffset ?? 0.018)) || 0.018)
-    if (Math.abs((cfg.yOffset ?? 0.018) - nextYOffset) > 0.001) {
+    const nextYOffset = Math.max(0.002, Math.abs(Number(opts.yOffset ?? cfg.yOffset ?? 0.002)) || 0.002)
+    if (Math.abs((cfg.yOffset ?? 0.002) - nextYOffset) > 0.001) {
         cfg.yOffset = nextYOffset
         bakeChanged = true
     }
 
     const bounds = viewer.scene?.getModelBounds?.()
     if (bounds && !bounds.isEmpty()) {
-        ground.setYPosition(bounds.min.y)
+        ground.setYPosition(bounds.min.y, bounds)
     }
 
-    if (opts.shadowFrustumSize !== undefined) {
-        const fs = Math.max(4, Number(opts.shadowFrustumSize))
-        if (Math.abs((cfg.frustumSize || 22) - fs) > 0.05) {
+    if (!cfg.autoFrustumSize && opts.shadowFrustumSize !== undefined) {
+        const fs = Math.max(3.5, Number(opts.shadowFrustumSize))
+        if (Math.abs((cfg.frustumSize || 6.5) - fs) > 0.05) {
             cfg.frustumSize = fs
             ground.setShadowFrustum(fs)
             bakeChanged = true
@@ -448,6 +533,7 @@ export function updateSceneBackdrop(viewer, {
 function tweenCamera(viewer, targetPos, targetLookAt, durationMs = 600) {
     if (!viewer?.camera || !viewer?.controls) return Promise.resolve()
     viewer._cameraAnimCancel?.()
+    viewer._smoothZoom?.cancel?.()
 
     if (durationMs <= 16) {
         viewer.camera.position.copy(targetPos)

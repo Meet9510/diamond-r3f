@@ -89,6 +89,8 @@ export default function AtelierLeftPanel({
     onSelectSwitchNode,
     onExportVjson,
     onImportVjsonFile,
+    advanced,
+    onAdvancedChange,
     pp,
     onPpChange,
     qualityTier = 'ultra',
@@ -377,24 +379,55 @@ export default function AtelierLeftPanel({
                                         ))}
                                     </div>
 
-                                    <div className="at-swatch-grid">
+                                    <div className="at-active-pill" title={activeGemPreset?.name}>
+                                        <span className="at-active-dot" style={{ background: activeGemPreset?.color || gemColor || '#ffffff' }} />
+                                        <span>{activeGemPreset?.name || 'D · Colorless'}</span>
+                                    </div>
+
+                                    <div className="at-swatch-grid at-swatch-grid-clean">
                                         {filteredGems.map((gem) => (
-                                            <div key={gem.id} className="at-swatch-cell">
-                                                <button
-                                                    type="button"
-                                                    className={`at-circle-btn ${activeGemPreset?.id === gem.id ? 'active' : ''}`}
-                                                    onClick={() => onGemPresetSelect?.(gem)}
-                                                    title={gem.name}
-                                                >
-                                                    {gem.thumb ? (
-                                                        <img src={gem.thumb} alt={gem.name} className="at-swatch-img" loading="lazy" />
-                                                    ) : (
-                                                        <FacetedGemSwatch color={gem.color} />
-                                                    )}
-                                                </button>
-                                                <span className="at-swatch-caption">{gem.name}</span>
-                                            </div>
+                                            <button
+                                                key={gem.id}
+                                                type="button"
+                                                className={`at-circle-btn ${activeGemPreset?.id === gem.id ? 'active' : ''}`}
+                                                onClick={() => onGemPresetSelect?.(gem)}
+                                                title={gem.name}
+                                                aria-label={gem.name}
+                                            >
+                                                {gem.thumb ? (
+                                                    <img src={gem.thumb} alt={gem.name} className="at-swatch-img" loading="lazy" />
+                                                ) : (
+                                                    <FacetedGemSwatch color={gem.color} />
+                                                )}
+                                            </button>
                                         ))}
+                                    </div>
+
+                                    <div className="at-slider-row" style={{ marginTop: 4 }} title="Control gemstone brilliance & fire brightness">
+                                        <span className="at-row-label">Fire Brightness</span>
+                                        <input
+                                            type="range"
+                                            className="at-range"
+                                            min={0.35}
+                                            max={2.2}
+                                            step={0.02}
+                                            value={advanced?.sparkleBoost ?? 1.0}
+                                            onChange={(e) => onAdvancedChange?.((prev) => ({ ...prev, sparkleBoost: Number(e.target.value) }))}
+                                        />
+                                        <span className="at-num-box" style={{ lineHeight: '24px' }}>{Number(advanced?.sparkleBoost ?? 1.0).toFixed(2)}</span>
+                                    </div>
+                                    <div className="at-slider-row" title="Control highlight bloom halo intensity">
+                                        <span className="at-row-label">Sparkle Glow</span>
+                                        <input
+                                            type="range"
+                                            className="at-range"
+                                            min={0}
+                                            max={0.65}
+                                            step={0.02}
+                                            value={pp?.bloomIntensity ?? 0.2}
+                                            onChange={(e) => onPpChange?.('bloomIntensity', Number(e.target.value))}
+                                        />
+                                        <span className="at-num-box" style={{ lineHeight: '24px' }}>{Number(pp?.bloomIntensity ?? 0.2).toFixed(2)}</span>
                                     </div>
 
                                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingTop: 2 }}>
@@ -483,34 +516,34 @@ export default function AtelierLeftPanel({
 
                                 <div className="at-section">
                                     <span className="at-sec-label">Precious Alloys</span>
-                                    <div className="at-swatch-grid">
-                                        <div className="at-swatch-cell">
-                                            <label className="at-circle-btn" title="Custom Metal Hex">
-                                                <StudioIcon.Plus />
-                                                <input
-                                                    type="color"
-                                                    value={metalColor || '#d4d5d8'}
-                                                    onChange={(e) => onMetalColorChange?.(e.target.value)}
-                                                    style={{ position: 'absolute', opacity: 0, width: 1, height: 1 }}
-                                                />
-                                            </label>
-                                            <span className="at-swatch-caption">Custom</span>
-                                        </div>
+                                    <div className="at-active-pill" title={activeMetalPreset?.name}>
+                                        <span className="at-active-dot" style={{ background: activeMetalPreset?.hex || metalColor || '#c2c2c3' }} />
+                                        <span>{activeMetalPreset?.name || '18K White Gold'}</span>
+                                    </div>
+                                    <div className="at-swatch-grid at-swatch-grid-clean">
+                                        <label className="at-circle-btn" title="Custom Metal Hex">
+                                            <StudioIcon.Plus />
+                                            <input
+                                                type="color"
+                                                value={metalColor || '#d4d5d8'}
+                                                onChange={(e) => onMetalColorChange?.(e.target.value)}
+                                                style={{ position: 'absolute', opacity: 0, width: 1, height: 1 }}
+                                            />
+                                        </label>
                                         {filteredMetals.map((metal) => (
-                                            <div key={metal.id} className="at-swatch-cell">
-                                                <button
-                                                    type="button"
-                                                    className={`at-circle-btn ${activeMetalPreset?.id === metal.id ? 'active' : ''}`}
-                                                    style={!metal.thumb ? { background: metal.gradient || metal.hex } : undefined}
-                                                    onClick={() => onMetalPresetSelect?.(metal)}
-                                                    title={metal.name}
-                                                >
-                                                    {metal.thumb && (
-                                                        <img src={metal.thumb} alt={metal.name} className="at-swatch-img" loading="lazy" />
-                                                    )}
-                                                </button>
-                                                <span className="at-swatch-caption">{metal.name}</span>
-                                            </div>
+                                            <button
+                                                key={metal.id}
+                                                type="button"
+                                                className={`at-circle-btn ${activeMetalPreset?.id === metal.id ? 'active' : ''}`}
+                                                style={!metal.thumb ? { background: metal.gradient || metal.hex } : undefined}
+                                                onClick={() => onMetalPresetSelect?.(metal)}
+                                                title={metal.name}
+                                                aria-label={metal.name}
+                                            >
+                                                {metal.thumb && (
+                                                    <img src={metal.thumb} alt={metal.name} className="at-swatch-img" loading="lazy" />
+                                                )}
+                                            </button>
                                         ))}
                                     </div>
                                 </div>
@@ -590,31 +623,28 @@ export default function AtelierLeftPanel({
 
                                 {lightSubTab === 'env' && (
                                     <div className="at-section">
+                                        <div className="at-active-pill" title={activeEnv?.name}>
+                                            <span className="at-active-dot" style={{ background: '#9E7B38' }} />
+                                            <span>{activeEnv?.name || 'Playground EXR 001'}</span>
+                                        </div>
                                         <input ref={envFileRef} type="file" accept=".hdr,.exr" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) onUploadCustomEnv?.(f); e.target.value = '' }} />
-                                        <div className="at-swatch-grid">
-                                            <div className="at-swatch-cell">
-                                                <button type="button" className="at-circle-btn" onClick={() => onEnvSelect?.(ENV_PRESETS[0])} title="Reset HDR"><StudioIcon.ResetCircle /></button>
-                                                <span className="at-swatch-caption">Reset</span>
-                                            </div>
-                                            <div className="at-swatch-cell">
-                                                <button type="button" className="at-circle-btn" onClick={() => envFileRef.current?.click()} title="Upload .HDR"><StudioIcon.Plus /></button>
-                                                <span className="at-swatch-caption">Upload</span>
-                                            </div>
+                                        <div className="at-swatch-grid at-swatch-grid-clean">
+                                            <button type="button" className="at-circle-btn" onClick={() => onEnvSelect?.(ENV_PRESETS[0])} title="Reset HDR"><StudioIcon.ResetCircle /></button>
+                                            <button type="button" className="at-circle-btn" onClick={() => envFileRef.current?.click()} title="Upload .HDR / .EXR"><StudioIcon.Plus /></button>
                                             {ENV_PRESETS.map((env) => (
-                                                <div key={env.id} className="at-swatch-cell">
-                                                    <button
-                                                        type="button"
-                                                        className={`at-circle-btn ${activeEnv?.id === env.id ? 'active' : ''}`}
-                                                        style={!env.thumb ? { background: env.sphereCss } : undefined}
-                                                        onClick={() => onEnvSelect?.(env)}
-                                                        title={env.name}
-                                                    >
-                                                        {env.thumb && (
-                                                            <img src={env.thumb} alt={env.name} className="at-swatch-img" loading="lazy" />
-                                                        )}
-                                                    </button>
-                                                    <span className="at-swatch-caption">{env.name}</span>
-                                                </div>
+                                                <button
+                                                    key={env.id}
+                                                    type="button"
+                                                    className={`at-circle-btn ${activeEnv?.id === env.id ? 'active' : ''}`}
+                                                    style={!env.thumb ? { background: env.sphereCss } : undefined}
+                                                    onClick={() => onEnvSelect?.(env)}
+                                                    title={env.name}
+                                                    aria-label={env.name}
+                                                >
+                                                    {env.thumb && (
+                                                        <img src={env.thumb} alt={env.name} className="at-swatch-img" loading="lazy" />
+                                                    )}
+                                                </button>
                                             ))}
                                         </div>
                                     </div>
@@ -622,34 +652,31 @@ export default function AtelierLeftPanel({
 
                                 {lightSubTab === 'gemEnv' && (
                                     <div className="at-section">
+                                        <div className="at-active-pill" title={activeGemEnv?.name}>
+                                            <span className="at-active-dot" style={{ background: '#38bdf8' }} />
+                                            <span>{activeGemEnv?.name || 'Diamond EXR 002'}</span>
+                                        </div>
                                         <input ref={gemEnvFileRef} type="file" accept=".hdr,.exr" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) onUploadCustomGemEnv?.(f); e.target.value = '' }} />
-                                        <div className="at-swatch-grid">
-                                            <div className="at-swatch-cell">
-                                                <button type="button" className="at-circle-btn" onClick={() => onGemEnvSelect?.(GEM_ENV_PRESETS[0])} title="Reset Gem HDR"><StudioIcon.ResetCircle /></button>
-                                                <span className="at-swatch-caption">Reset</span>
-                                            </div>
-                                            <div className="at-swatch-cell">
-                                                <button type="button" className="at-circle-btn" onClick={() => gemEnvFileRef.current?.click()} title="Upload Diamond .HDR"><StudioIcon.Plus /></button>
-                                                <span className="at-swatch-caption">Upload</span>
-                                            </div>
+                                        <div className="at-swatch-grid at-swatch-grid-clean">
+                                            <button type="button" className="at-circle-btn" onClick={() => onGemEnvSelect?.(GEM_ENV_PRESETS[0])} title="Reset Gem HDR"><StudioIcon.ResetCircle /></button>
+                                            <button type="button" className="at-circle-btn" onClick={() => gemEnvFileRef.current?.click()} title="Upload Diamond .HDR / .EXR"><StudioIcon.Plus /></button>
                                             {GEM_ENV_PRESETS.map((env) => (
-                                                <div key={env.id} className="at-swatch-cell">
-                                                    <button
-                                                        type="button"
-                                                        className={`at-circle-btn ${activeGemEnv?.id === env.id ? 'active' : ''}`}
-                                                        onClick={() => onGemEnvSelect?.(env)}
-                                                        title={env.name}
-                                                    >
-                                                        {env.thumb ? (
-                                                            <img src={env.thumb} alt={env.name} className="at-swatch-img" loading="lazy" />
-                                                        ) : env.id === 'gem-match-scene' ? (
-                                                            <StudioIcon.Link />
-                                                        ) : (
-                                                            <FacetedGemSwatch color={env.tint || '#ffffff'} contrast={env.contrast || 1} />
-                                                        )}
-                                                    </button>
-                                                    <span className="at-swatch-caption">{env.name}</span>
-                                                </div>
+                                                <button
+                                                    key={env.id}
+                                                    type="button"
+                                                    className={`at-circle-btn ${activeGemEnv?.id === env.id ? 'active' : ''}`}
+                                                    onClick={() => onGemEnvSelect?.(env)}
+                                                    title={env.name}
+                                                    aria-label={env.name}
+                                                >
+                                                    {env.thumb ? (
+                                                        <img src={env.thumb} alt={env.name} className="at-swatch-img" loading="lazy" />
+                                                    ) : env.id === 'gem-match-scene' ? (
+                                                        <StudioIcon.Link />
+                                                    ) : (
+                                                        <FacetedGemSwatch color={env.tint || '#ffffff'} contrast={env.contrast || 1} />
+                                                    )}
+                                                </button>
                                             ))}
                                         </div>
                                     </div>
@@ -673,27 +700,28 @@ export default function AtelierLeftPanel({
                                             title="Custom Backdrop Color"
                                         />
                                     </div>
+                                    <div className="at-active-pill" title={activeBgSwatch?.name}>
+                                        <span className="at-active-dot" style={{ background: activeBgSwatch?.bgColor || '#ffffff' }} />
+                                        <span>{activeBgSwatch?.name || 'Aurum Cyclorama White'}</span>
+                                    </div>
                                     <input ref={bgFileRef} type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) onUploadCustomBg?.(f); e.target.value = '' }} />
-                                    <div className="at-swatch-grid">
-                                        <div className="at-swatch-cell">
-                                            <button type="button" className="at-circle-btn" onClick={() => onBgSwatchSelect?.(BACKGROUND_SWATCHES[0])} title="Reset White"><StudioIcon.ResetCircle /></button>
-                                            <span className="at-swatch-caption">Reset</span>
-                                        </div>
-                                        <div className="at-swatch-cell">
-                                            <button type="button" className="at-circle-btn" onClick={() => bgFileRef.current?.click()} title="Upload Image"><StudioIcon.Plus /></button>
-                                            <span className="at-swatch-caption">Photo</span>
-                                        </div>
+                                    <div className="at-swatch-grid at-swatch-grid-clean">
+                                        <button type="button" className="at-circle-btn" onClick={() => onBgSwatchSelect?.(BACKGROUND_SWATCHES[0])} title="Reset White"><StudioIcon.ResetCircle /></button>
+                                        <button type="button" className="at-circle-btn" onClick={() => bgFileRef.current?.click()} title="Upload Image"><StudioIcon.Plus /></button>
                                         {BACKGROUND_SWATCHES.map((bg) => (
-                                            <div key={bg.id} className="at-swatch-cell">
-                                                <button
-                                                    type="button"
-                                                    className={`at-circle-btn ${activeBgSwatch?.id === bg.id ? 'active' : ''}`}
-                                                    style={{ background: bg.swatchCss }}
-                                                    onClick={() => onBgSwatchSelect?.(bg)}
-                                                    title={bg.name}
-                                                />
-                                                <span className="at-swatch-caption">{bg.name}</span>
-                                            </div>
+                                            <button
+                                                key={bg.id}
+                                                type="button"
+                                                className={`at-circle-btn ${activeBgSwatch?.id === bg.id ? 'active' : ''}`}
+                                                style={!bg.thumb ? { background: bg.swatchCss } : undefined}
+                                                onClick={() => onBgSwatchSelect?.(bg)}
+                                                title={bg.name}
+                                                aria-label={bg.name}
+                                            >
+                                                {bg.thumb && (
+                                                    <img src={bg.thumb} alt={bg.name} className="at-swatch-img" loading="lazy" />
+                                                )}
+                                            </button>
                                         ))}
                                     </div>
                                 </div>
